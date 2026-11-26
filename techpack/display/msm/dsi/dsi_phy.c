@@ -10,6 +10,7 @@
 #include <linux/clk.h>
 #include <linux/msm-bus.h>
 #include <linux/list.h>
+#include <linux/sde_rsc.h>
 
 #include "msm_drv.h"
 #include "msm_kms.h"
@@ -657,6 +658,59 @@ int dsi_phy_validate_mode(struct msm_dsi_phy *dsi_phy,
 }
 
 /**
+ * dsi_phy_dump_supplies() - diagnostic: log the PHY supply vote state
+ * @phy: DSI PHY handle.
+ * @tag: short caller tag used to correlate the line with its caller
+ *
+ * Diagnostic only: reports enable state and mode of every supply this PHY
+ * voted on, including the "gdsc" digital supply, so the DSI bring-up prints
+ * can be correlated with the rail state at that instant.
+ */
+static void dsi_phy_dump_supplies(struct msm_dsi_phy *phy, const char *tag)
+{
+	struct dsi_regulator_info *regs;
+	char prop[40];
+	int i, enabled, mode, present;
+
+	regs = &phy->pwr_info.digital;
+	for (i = 0; regs->vregs && i < regs->count; i++) {
+		enabled = -ENODEV;
+		mode = -ENODEV;
+		snprintf(prop, sizeof(prop), "%s-supply",
+			 regs->vregs[i].vreg_name);
+		present = of_find_property(phy->pdev->dev.of_node, prop,
+					   NULL) ? 1 : 0;
+		if (regs->vregs[i].vreg) {
+			enabled = regulator_is_enabled(regs->vregs[i].vreg);
+			mode = regulator_get_mode(regs->vregs[i].vreg);
+		}
+		/* present=0 means the DT has no such supply, which makes the
+		 * regulator a dummy one: enabled=1 then means nothing.
+		 */
+		pr_info("diag[%s]: dsi%u_phy digital \"%s\" present=%d enabled=%d mode=%d\n",
+			tag, phy->index, regs->vregs[i].vreg_name,
+			present, enabled, mode);
+	}
+
+	regs = &phy->pwr_info.phy_pwr;
+	for (i = 0; regs->vregs && i < regs->count; i++) {
+		enabled = -ENODEV;
+		mode = -ENODEV;
+		snprintf(prop, sizeof(prop), "%s-supply",
+			 regs->vregs[i].vreg_name);
+		present = of_find_property(phy->pdev->dev.of_node, prop,
+					   NULL) ? 1 : 0;
+		if (regs->vregs[i].vreg) {
+			enabled = regulator_is_enabled(regs->vregs[i].vreg);
+			mode = regulator_get_mode(regs->vregs[i].vreg);
+		}
+		pr_info("diag[%s]: dsi%u_phy phy_pwr \"%s\" present=%d enabled=%d mode=%d\n",
+			tag, phy->index, regs->vregs[i].vreg_name,
+			present, enabled, mode);
+	}
+}
+
+/**
  * dsi_phy_set_power_state() - enable/disable dsi phy power supplies
  * @dsi_phy:               DSI PHY handle.
  * @enable:                Boolean flag to enable/disable.
@@ -673,6 +727,12 @@ int dsi_phy_set_power_state(struct msm_dsi_phy *dsi_phy, bool enable)
 	}
 
 	mutex_lock(&dsi_phy->phy_lock);
+
+	pr_info("diag[dsi_phy:enter]: dsi%u_phy enable=%d power_state=%d engine=%d regulator_required=%d\n",
+		dsi_phy->index, enable, dsi_phy->power_state,
+		(int)dsi_phy->dsi_phy_state, dsi_phy->regulator_required);
+	dsi_phy_dump_supplies(dsi_phy, "dsi_phy:enter");
+	sde_rsc_dump_rail_state("dsi_phy:enter");
 
 	if (enable == dsi_phy->power_state) {
 		DSI_PHY_ERR(dsi_phy, "No state change\n");
@@ -718,6 +778,11 @@ int dsi_phy_set_power_state(struct msm_dsi_phy *dsi_phy, bool enable)
 
 	dsi_phy->power_state = enable;
 error:
+	pr_info("diag[dsi_phy:exit]: dsi%u_phy enable=%d power_state=%d engine=%d rc=%d\n",
+		dsi_phy->index, enable, dsi_phy->power_state,
+		(int)dsi_phy->dsi_phy_state, rc);
+	dsi_phy_dump_supplies(dsi_phy, "dsi_phy:exit");
+	sde_rsc_dump_rail_state("dsi_phy:exit");
 	mutex_unlock(&dsi_phy->phy_lock);
 	return rc;
 }

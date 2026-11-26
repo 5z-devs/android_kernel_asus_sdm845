@@ -284,6 +284,18 @@ enum sde_rsc_state get_sde_rsc_current_state(int rsc_index);
 int sde_rsc_client_trigger_vote(struct sde_rsc_client *caller_client,
 	bool delta_vote);
 
+/**
+ * sde_rsc_dump_rail_state() - diagnostic: log the RSC rail vote state
+ * @tag: short caller tag used to correlate the line with its caller
+ *
+ * Reports the RSC state machine, whether software still holds the "vdd"
+ * (mdss core GDSC) vote, and the regulator enable/mode state, so bring-up
+ * prints can be correlated with the rail state at that instant.
+ *
+ * Return: none
+ */
+void sde_rsc_dump_rail_state(const char *tag);
+
 #else
 
 static inline struct sde_rsc_client *sde_rsc_client_create(u32 rsc_index,
@@ -326,6 +338,10 @@ static inline int sde_rsc_client_vote(struct sde_rsc_client *caller_client,
 	u32 bus_id, u64 ab_vote, u64 ib_vote)
 {
 	return 0;
+}
+
+static inline void sde_rsc_dump_rail_state(const char *tag)
+{
 }
 
 static inline struct sde_rsc_event *sde_rsc_register_event(int rsc_index,

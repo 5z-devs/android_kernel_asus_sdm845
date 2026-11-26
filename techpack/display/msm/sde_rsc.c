@@ -279,6 +279,34 @@ enum sde_rsc_state get_sde_rsc_current_state(int rsc_index)
 }
 EXPORT_SYMBOL(get_sde_rsc_current_state);
 
+/**
+ * sde_rsc_dump_rail_state() - diagnostic: log the RSC rail vote state
+ * @tag: short caller tag used to correlate the line with its caller
+ *
+ * Reports the RSC state machine, whether software still holds the "vdd"
+ * (mdss core GDSC) vote, and the regulator enable/mode state, so bring-up
+ * prints can be correlated with the rail state at that instant.
+ */
+void sde_rsc_dump_rail_state(const char *tag)
+{
+	struct sde_rsc_priv *rsc = rsc_prv_list[SDE_RSC_INDEX];
+	int enabled = -ENODEV;
+	int mode = -ENODEV;
+
+	if (rsc && rsc->fs) {
+		enabled = regulator_is_enabled(rsc->fs);
+		mode = regulator_get_mode(rsc->fs);
+	}
+
+	pr_info("diag[%s]: rsc=%d state=%d power_collapse=%d sw_fs_enabled=%d vdd_enabled=%d vdd_mode=%d\n",
+		tag ? tag : "-", rsc ? 1 : 0,
+		rsc ? (int)rsc->current_state : -1,
+		rsc ? rsc->power_collapse : -1,
+		rsc ? rsc->sw_fs_enabled : -1,
+		enabled, mode);
+}
+EXPORT_SYMBOL(sde_rsc_dump_rail_state);
+
 static u32 sde_rsc_timer_calculate(struct sde_rsc_priv *rsc,
 	struct sde_rsc_cmd_config *cmd_config, enum sde_rsc_state state)
 {

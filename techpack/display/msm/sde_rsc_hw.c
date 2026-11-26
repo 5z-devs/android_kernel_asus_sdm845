@@ -588,6 +588,10 @@ static int sde_rsc_state_update(struct sde_rsc_priv *rsc,
 	int rc = 0;
 	int reg;
 
+	pr_info("diag[rsc_state_update:enter]: request=%d current=%d\n",
+		state, rsc->current_state);
+	sde_rsc_dump_rail_state("rsc_state_update:enter");
+
 	if (rsc->power_collapse) {
 		rc = sde_rsc_mode2_exit(rsc, state);
 		if (rc)
@@ -657,6 +661,10 @@ static int sde_rsc_state_update(struct sde_rsc_priv *rsc,
 		pr_err("state:%d handling is not supported\n", state);
 		break;
 	}
+
+	pr_info("diag[rsc_state_update:exit]: request=%d current=%d rc=%d\n",
+		state, rsc->current_state, rc);
+	sde_rsc_dump_rail_state("rsc_state_update:exit");
 
 	return rc;
 }
