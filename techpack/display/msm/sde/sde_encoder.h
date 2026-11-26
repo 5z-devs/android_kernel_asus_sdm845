@@ -131,6 +131,22 @@ void sde_encoder_register_frame_event_callback(struct drm_encoder *encoder,
 struct sde_rsc_client *sde_encoder_get_rsc_client(struct drm_encoder *encoder);
 
 /**
+ * sde_encoder_vote_rsc_state - vote the RSC display state for this encoder
+ * @encoder:	encoder pointer
+ * @enable:	true to vote video/cmd/clk state, false to drop back to idle
+ *
+ * The RSC is the only owner of the MDSS core GDSC, so the rail comes up only
+ * after a client votes a non-idle state. Callers that enable hardware below
+ * the encoder (the CRTC enable path, before the connector's bridge pre_enable
+ * starts the DSI link clocks) use this to take the vote early.
+ *
+ * The vote does not wait for the RSC state update to complete on vsync: no
+ * vsync exists before the link is up. The regular vote from the encoder
+ * enable path repeats the update with the timer config and waits there.
+ */
+void sde_encoder_vote_rsc_state(struct drm_encoder *encoder, bool enable);
+
+/**
  * sde_encoder_poll_line_counts - poll encoder line counts for start of frame
  * @encoder:	encoder pointer
  * @Returns:	zero on success

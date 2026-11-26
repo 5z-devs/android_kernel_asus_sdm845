@@ -1993,8 +1993,8 @@ static int _sde_encoder_rsc_client_update_vsync_wait(
 	return ret;
 }
 
-static int _sde_encoder_update_rsc_client(
-		struct drm_encoder *drm_enc, bool enable)
+static int _sde_encoder_vote_rsc_client(
+		struct drm_encoder *drm_enc, bool enable, bool wait_vblank)
 {
 	struct sde_encoder_virt *sde_enc;
 	struct drm_crtc *crtc;
@@ -2108,7 +2108,8 @@ static int _sde_encoder_update_rsc_client(
 	}
 
 	if (rsc_state != SDE_RSC_IDLE_STATE && !sde_enc->rsc_state_init
-			&& (disp_info->display_type == SDE_CONNECTOR_PRIMARY)) {
+			&& (disp_info->display_type == SDE_CONNECTOR_PRIMARY) &&
+			wait_vblank) {
 		/* update it only once */
 		sde_enc->rsc_state_init = true;
 
@@ -2139,12 +2140,38 @@ static int _sde_encoder_update_rsc_client(
 		return ret;
 	} else if (wait_vblank_crtc_id == SDE_RSC_INVALID_CRTC_ID) {
 		return ret;
+	} else if (!wait_vblank) {
+		/*
+		 * The link is not up yet, so there is no vsync to reap the state
+		 * update with and the encoder interrupts are still off. Leave the
+		 * update pending: without the timer config the client also stays
+		 * uninitialised, so the vote from _sde_encoder_virt_enable_helper()
+		 * repeats the update with the config and waits once vsync runs.
+		 */
+		SDE_EVT32_VERBOSE(DRMID(drm_enc), wait_vblank_crtc_id,
+				SDE_EVTLOG_FUNC_CASE1);
+		return ret;
 	}
 
 	ret = _sde_encoder_rsc_client_update_vsync_wait(drm_enc,
 			sde_enc, wait_vblank_crtc_id);
 
 	return ret;
+}
+
+/* regular vote: reap the RSC state update on the panel's vsync */
+static int _sde_encoder_update_rsc_client(
+		struct drm_encoder *drm_enc, bool enable)
+{
+	return _sde_encoder_vote_rsc_client(drm_enc, enable, true);
+}
+
+void sde_encoder_vote_rsc_state(struct drm_encoder *drm_enc, bool enable)
+{
+	if (!drm_enc)
+		return;
+
+	_sde_encoder_vote_rsc_client(drm_enc, enable, false);
 }
 
 static void _sde_encoder_irq_control(struct drm_encoder *drm_enc, bool enable)

@@ -4192,6 +4192,18 @@ static void sde_crtc_enable(struct drm_crtc *crtc,
 		return;
 	}
 
+	/*
+	 * The RSC owns the MDSS core GDSC and only raises it once a client
+	 * votes a non-idle display state. The connector's bridge pre_enable,
+	 * which starts the DSI link clocks, runs before the encoder enable in
+	 * msm_atomic_helper_commit_modeset_enables(), so the vote has to be
+	 * taken here: otherwise disp_cc_mdss_byte0_clk is enabled while the
+	 * core rail is still off and never leaves its halt state.
+	 */
+	drm_for_each_encoder_mask(encoder, crtc->dev,
+			crtc->state->encoder_mask)
+		sde_encoder_vote_rsc_state(encoder, true);
+
 	drm_for_each_encoder_mask(encoder, crtc->dev,
 			crtc->state->encoder_mask) {
 		sde_encoder_register_frame_event_callback(encoder,
