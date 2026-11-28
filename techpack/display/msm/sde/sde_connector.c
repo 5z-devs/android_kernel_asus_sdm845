@@ -12,6 +12,7 @@
 #include "sde_connector.h"
 #include "sde_encoder.h"
 #include <linux/backlight.h>
+#include <linux/leds.h>
 #include <linux/string.h>
 #include "dsi_drm.h"
 #include "dsi_display.h"
@@ -88,6 +89,10 @@ static int sde_backlight_device_update_status(struct backlight_device *bd)
 	if (brightness > display->panel->bl_config.bl_max_level)
 		brightness = display->panel->bl_config.bl_max_level;
 
+	/* keep the lcd-backlight LED mirror in sync with the real backlight */
+	if (c_conn->lcd_led.name)
+		c_conn->lcd_led.brightness = brightness;
+
 	/* map UI brightness into driver backlight level with rounding */
 	bl_lvl = mult_frac(brightness, display->panel->bl_config.bl_max_level,
 			display->panel->bl_config.brightness_max_level);
@@ -126,6 +131,60 @@ static const struct backlight_ops sde_backlight_device_ops = {
 	.get_brightness = sde_backlight_device_get_brightness,
 };
 
+/*
+ * thermal-engine opens /sys/class/leds/lcd-backlight/{brightness,max_brightness}
+ * by literal path; neither its encrypted config nor any device config can point
+ * it elsewhere. Mirror the panel backlight under that name so its brightness
+ * limiting reaches the real panel instead of failing with "Error reading".
+ */
+static int sde_lcd_led_brightness_set(struct led_classdev *led_cdev,
+		enum led_brightness brightness)
+{
+	struct sde_connector *c_conn = container_of(led_cdev,
+			struct sde_connector, lcd_led);
+
+	if (!c_conn->bl_device)
+		return -ENODEV;
+
+	c_conn->bl_device->props.brightness = brightness;
+
+	return backlight_update_status(c_conn->bl_device);
+}
+
+static enum led_brightness sde_lcd_led_brightness_get(
+		struct led_classdev *led_cdev)
+{
+	struct sde_connector *c_conn = container_of(led_cdev,
+			struct sde_connector, lcd_led);
+
+	if (!c_conn->bl_device)
+		return LED_OFF;
+
+	/* report the level update_status settled on, not the raw request */
+	return c_conn->lcd_led.brightness;
+}
+
+static int sde_lcd_led_setup(struct sde_connector *c_conn,
+		struct drm_device *dev)
+{
+	int rc;
+
+	c_conn->lcd_led.name = "lcd-backlight";
+	c_conn->lcd_led.max_brightness =
+			c_conn->bl_device->props.max_brightness;
+	c_conn->lcd_led.brightness = c_conn->bl_device->props.brightness;
+	c_conn->lcd_led.brightness_set_blocking = sde_lcd_led_brightness_set;
+	c_conn->lcd_led.brightness_get = sde_lcd_led_brightness_get;
+
+	rc = led_classdev_register(dev->dev, &c_conn->lcd_led);
+	if (rc) {
+		memset(&c_conn->lcd_led, 0, sizeof(c_conn->lcd_led));
+		return rc;
+	}
+
+	return 0;
+}
+
 static int sde_backlight_setup(struct sde_connector *c_conn,
 					struct drm_device *dev)
 {
@@ -161,6 +220,13 @@ static int sde_backlight_setup(struct sde_connector *c_conn,
 		return -ENODEV;
 	}
 	display_count++;
+
+	/*
+	 * Non-fatal: the backlight class node above stays the real control
+	 * path; this mirror only exists for thermal-engine.
+	 */
+	if (sde_lcd_led_setup(c_conn, dev))
+		SDE_ERROR("failed to register lcd-backlight led\n");
 
 	return 0;
 }
@@ -966,6 +1032,10 @@ void sde_connector_destroy(struct drm_connector *connector)
 		drm_property_blob_put(c_conn->blob_mode_info);
 	if (c_conn->blob_ext_hdr)
 		drm_property_blob_put(c_conn->blob_ext_hdr);
+
+	/* unregister the mirror first, so nothing can write a dead backlight */
+	if (c_conn->lcd_led.name)
+		led_classdev_unregister(&c_conn->lcd_led);
 
 	if (c_conn->bl_device)
 		backlight_device_unregister(c_conn->bl_device);
