@@ -10,6 +10,7 @@
 #include <drm/drmP.h>
 #include <drm/drm_atomic.h>
 #include <drm/drm_panel.h>
+#include <linux/leds.h>
 
 #include "msm_drv.h"
 #include "msm_prop.h"
@@ -418,6 +419,8 @@ struct sde_connector_dyn_hdr_metadata {
  * @event_table: Array of registered events
  * @event_lock: Lock object for event_table
  * @bl_device: backlight device node
+ * @lcd_led: LED class mirror of the panel backlight, exposed as
+ *           /sys/class/leds/lcd-backlight for thermal-engine
  * @status_work: work object to perform status checks
  * @esd_status_interval: variable to change ESD check interval in millisec
  * @panel_dead: Flag to indicate if panel has gone bad
@@ -468,6 +471,7 @@ struct sde_connector {
 	spinlock_t event_lock;
 
 	struct backlight_device *bl_device;
+	struct led_classdev lcd_led;
 	struct delayed_work status_work;
 	u32 esd_status_interval;
 	bool panel_dead;
