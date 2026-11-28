@@ -153,6 +153,7 @@ static void _update_always_on_regs(struct adreno_device *adreno_dev)
 static void a6xx_init(struct adreno_device *adreno_dev)
 {
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
+	unsigned int reglist_priv;
 
 	adreno_dev->highest_bank_bit = 13;
 	of_property_read_u32(device->pdev->dev.of_node,
@@ -191,9 +192,17 @@ static void a6xx_init(struct adreno_device *adreno_dev)
 	if (!gmu_core_isenabled(device))
 		_update_always_on_regs(adreno_dev);
 
+	/*
+	 * The CP takes the cpu_gpu_lock in this list by writing to it, so it
+	 * must not be mapped privileged-only unless the CP is able to issue
+	 * privileged accesses (APRIV).
+	 */
+	reglist_priv = KGSL_MEMDESC_CONTIG;
+	if (ADRENO_FEATURE(adreno_dev, ADRENO_APRIV))
+		reglist_priv |= KGSL_MEMDESC_PRIVILEGED;
+
 	kgsl_allocate_global(device, &adreno_dev->pwrup_reglist,
-		PAGE_SIZE, 0, KGSL_MEMDESC_CONTIG | KGSL_MEMDESC_PRIVILEGED,
-		"powerup_register_list");
+		PAGE_SIZE, 0, reglist_priv, "powerup_register_list");
 }
 
 static void a6xx_protect_init(struct adreno_device *adreno_dev)
