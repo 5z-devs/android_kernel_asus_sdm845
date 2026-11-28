@@ -339,21 +339,27 @@ static int _adreno_ringbuffer_probe(struct adreno_device *adreno_dev,
 	spin_lock_init(&rb->preempt_lock);
 
 	/*
+	 * Only map the CP's buffers privileged when the CP can actually issue
+	 * privileged accesses. Targets without APRIV control (a630v2) drive
+	 * every CP transaction unprivileged, and IOMMU_PRIV maps a page as
+	 * AP_PRIV_RW - reachable by privileged transactions only - so such a
+	 * mapping turns the CP's own writes into permission faults.
+	 */
+	if (ADRENO_FEATURE(adreno_dev, ADRENO_APRIV))
+		priv |= KGSL_MEMDESC_PRIVILEGED;
+
+	/*
 	 * Allocate mem for storing RB pagetables and commands to
 	 * switch pagetable
 	 */
 	ret = kgsl_allocate_global(KGSL_DEVICE(adreno_dev), &rb->pagetable_desc,
-		PAGE_SIZE, 0, KGSL_MEMDESC_PRIVILEGED, "pagetable_desc");
+		PAGE_SIZE, 0, priv, "pagetable_desc");
 	if (ret)
 		return ret;
 
 	/* allocate a chunk of memory to create user profiling IB1s */
 	kgsl_allocate_global(KGSL_DEVICE(adreno_dev), &rb->profile_desc,
 		PAGE_SIZE, KGSL_MEMFLAGS_GPUREADONLY, 0, "profile_desc");
-
-	/* For targets that support it, make the ringbuffer privileged */
-	if (ADRENO_FEATURE(adreno_dev, ADRENO_APRIV))
-		priv |= KGSL_MEMDESC_PRIVILEGED;
 
 	return kgsl_allocate_global(KGSL_DEVICE(adreno_dev), &rb->buffer_desc,
 		KGSL_RB_SIZE, KGSL_MEMFLAGS_GPUREADONLY, priv, "ringbuffer");
@@ -367,8 +373,16 @@ int adreno_ringbuffer_probe(struct adreno_device *adreno_dev)
 	int status = -ENOMEM;
 
 	if (!adreno_is_a3xx(adreno_dev)) {
-		unsigned int priv =
-			KGSL_MEMDESC_RANDOM | KGSL_MEMDESC_PRIVILEGED;
+		unsigned int priv = KGSL_MEMDESC_RANDOM;
+
+		/*
+		 * The CP stores its RPTR shadow here, so the page has to stay
+		 * writable by unprivileged CP transactions on targets without
+		 * APRIV control. Keep this in step with the memstore, which is
+		 * privileged only when APRIV is available.
+		 */
+		if (ADRENO_FEATURE(adreno_dev, ADRENO_APRIV))
+			priv |= KGSL_MEMDESC_PRIVILEGED;
 
 		status = kgsl_allocate_global(device, &device->scratch,
 				PAGE_SIZE, 0, priv, "scratch");
