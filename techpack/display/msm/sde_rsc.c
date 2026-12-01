@@ -21,6 +21,7 @@
 #include <drm/drmP.h>
 #include <drm/drm_irq.h>
 #include "sde_rsc_priv.h"
+#include "sde_rsc_hw.h"
 #include "sde_dbg.h"
 #include "sde_trace.h"
 
@@ -284,26 +285,40 @@ EXPORT_SYMBOL(get_sde_rsc_current_state);
  * @tag: short caller tag used to correlate the line with its caller
  *
  * Reports the RSC state machine, whether software still holds the "vdd"
- * (mdss core GDSC) vote, and the regulator enable/mode state, so bring-up
- * prints can be correlated with the rail state at that instant.
+ * (mdss core GDSC) vote and the GDSCR enable state, so bring-up prints can be
+ * correlated with the rail state at that instant.
+ *
+ * vdd_enabled reads 0 from the first power collapse on: it is the GDSCR
+ * PWR_ON state minus our own SW collapse. rsc_gdsc_down is wrapper PWR_CTRL
+ * bit 12, the sequencer's own "core is powered down" indication.
  */
 void sde_rsc_dump_rail_state(const char *tag)
 {
 	struct sde_rsc_priv *rsc = rsc_prv_list[SDE_RSC_INDEX];
 	int enabled = -ENODEV;
-	int mode = -ENODEV;
+	int gdsc_down = -ENODEV;
 
-	if (rsc && rsc->fs) {
+	if (rsc && rsc->fs)
 		enabled = regulator_is_enabled(rsc->fs);
-		mode = regulator_get_mode(rsc->fs);
+
+	/*
+	 * Only touch the RSC wrapper while this context holds a resource vote:
+	 * with no vote the wrapper clocks are off and the read would fault.
+	 */
+	if (rsc && rsc->wrapper_io.base &&
+			atomic_read(&rsc->resource_refcount) > 0) {
+		u32 pwr_ctrl = dss_reg_r(&rsc->wrapper_io, SDE_RSCC_PWR_CTRL,
+				rsc->debug_mode);
+
+		gdsc_down = !!(pwr_ctrl & BIT(POWER_CTRL_BIT_12));
 	}
 
-	pr_info("diag[%s]: rsc=%d state=%d power_collapse=%d sw_fs_enabled=%d vdd_enabled=%d vdd_mode=%d\n",
+	pr_info("diag[%s]: rsc=%d state=%d power_collapse=%d sw_fs_enabled=%d vdd_enabled=%d rsc_gdsc_down=%d\n",
 		tag ? tag : "-", rsc ? 1 : 0,
 		rsc ? (int)rsc->current_state : -1,
 		rsc ? rsc->power_collapse : -1,
 		rsc ? rsc->sw_fs_enabled : -1,
-		enabled, mode);
+		enabled, gdsc_down);
 }
 EXPORT_SYMBOL(sde_rsc_dump_rail_state);
 
