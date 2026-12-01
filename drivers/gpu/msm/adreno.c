@@ -3154,6 +3154,20 @@ void adreno_spin_idle_debug(struct adreno_device *adreno_dev,
 
 	dev_err(device->dev, str);
 
+	/*
+	 * The idle spin gives up either because the ringbuffer still looks
+	 * non-empty or because the core reports busy. Print both halves so a
+	 * timeout can be attributed without guessing: a stalled shadow rptr or
+	 * a busy core means the CP never retired the packet, while a stale
+	 * host wptr means only the bookkeeping is out of step.
+	 */
+	dev_err(device->dev,
+			" rb=%d rptr_shadow=%8.8X host_wptr=%8.8X hw_idle=%d\n",
+			adreno_dev->cur_rb->id,
+			adreno_get_rptr(adreno_dev->cur_rb),
+			adreno_dev->cur_rb->wptr,
+			adreno_hw_isidle(adreno_dev));
+
 	adreno_readreg(adreno_dev, ADRENO_REG_CP_RB_RPTR, &rptr);
 	adreno_readreg(adreno_dev, ADRENO_REG_CP_RB_WPTR, &wptr);
 
