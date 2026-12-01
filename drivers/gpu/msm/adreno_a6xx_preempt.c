@@ -646,17 +646,19 @@ static int a6xx_preemption_ringbuffer_init(struct adreno_device *adreno_dev,
 {
 	struct adreno_gpudev *gpudev = ADRENO_GPU_DEVICE(adreno_dev);
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
-	unsigned int priv = 0;
+	unsigned int priv = KGSL_MEMDESC_PRIVILEGED;
 	int ret;
 
 	/*
-	 * The CP writes its context record into these buffers, so they can only
-	 * be mapped privileged-only when the CP can issue privileged accesses
-	 * (APRIV). Without APRIV the CP runs unprivileged and its own writes
-	 * fault against an AP_PRIV page.
+	 * The context record and the perfcounter save/restore block are written
+	 * by the CP's context switch machinery, which issues its accesses
+	 * privileged even on targets whose regular CP transactions are not
+	 * (no ADRENO_APRIV, CP_RB_CNTL bit 27 set). Mapping them unprivileged
+	 * faults the context switch of the preemption init packet in the IOMMU,
+	 * and that packet then never retires. Keep them privileged-only on every
+	 * target here, unlike the scratch page and the powerup register list,
+	 * which the CP only touches with regular transactions.
 	 */
-	if (ADRENO_FEATURE(adreno_dev, ADRENO_APRIV))
-		priv |= KGSL_MEMDESC_PRIVILEGED;
 
 	/*
 	 * Reserve CP context record size as
@@ -718,20 +720,16 @@ static int a6xx_preemption_iommu_init(struct adreno_device *adreno_dev)
 {
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
 	struct kgsl_iommu *iommu = KGSL_IOMMU_PRIV(device);
-	unsigned int memdesc = 0;
 
 	/*
-	 * The CP reads this record during a context switch, so it can only be
-	 * mapped privileged-only when the CP can issue privileged accesses
-	 * (APRIV). Without APRIV the CP runs unprivileged and its read faults
-	 * against an AP_PRIV page.
+	 * The CP reads this record during a context switch, which is a privileged
+	 * CP operation regardless of ADRENO_APRIV, so it stays privileged-only
+	 * like the per-ringbuffer context records.
 	 */
-	if (ADRENO_FEATURE(adreno_dev, ADRENO_APRIV))
-		memdesc |= KGSL_MEMDESC_PRIVILEGED;
-
 	/* Allocate mem for storing preemption smmu record */
 	return kgsl_allocate_global(device, &iommu->smmu_info, PAGE_SIZE,
-		KGSL_MEMFLAGS_GPUREADONLY, memdesc, "smmu_info");
+		KGSL_MEMFLAGS_GPUREADONLY, KGSL_MEMDESC_PRIVILEGED,
+		"smmu_info");
 }
 
 static void a6xx_preemption_iommu_close(struct adreno_device *adreno_dev)
