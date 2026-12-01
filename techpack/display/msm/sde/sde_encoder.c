@@ -2107,9 +2107,17 @@ static int _sde_encoder_vote_rsc_client(
 		sde_enc->rsc_state_init = false;
 	}
 
+	/*
+	 * The timer config goes with the first non-idle vote even when the
+	 * caller cannot wait for the vsync: the RSC programs its mode2
+	 * back-off timers from it, and a state update that leaves with NULL
+	 * config would program the timers from the 640x480 fallback instead.
+	 * The regular vote from the encoder enable path sends no config
+	 * because rsc_state_init is already set and the values have not
+	 * changed since.
+	 */
 	if (rsc_state != SDE_RSC_IDLE_STATE && !sde_enc->rsc_state_init
-			&& (disp_info->display_type == SDE_CONNECTOR_PRIMARY) &&
-			wait_vblank) {
+			&& (disp_info->display_type == SDE_CONNECTOR_PRIMARY)) {
 		/* update it only once */
 		sde_enc->rsc_state_init = true;
 
@@ -2143,10 +2151,10 @@ static int _sde_encoder_vote_rsc_client(
 	} else if (!wait_vblank) {
 		/*
 		 * The link is not up yet, so there is no vsync to reap the state
-		 * update with and the encoder interrupts are still off. Leave the
-		 * update pending: without the timer config the client also stays
-		 * uninitialised, so the vote from _sde_encoder_virt_enable_helper()
-		 * repeats the update with the config and waits once vsync runs.
+		 * update with and the encoder interrupts are still off. The timers
+		 * are programmed from the config above and the state update stays
+		 * pending in the RSC; the vote from _sde_encoder_virt_enable_helper()
+		 * waits for it once vsync runs.
 		 */
 		SDE_EVT32_VERBOSE(DRMID(drm_enc), wait_vblank_crtc_id,
 				SDE_EVTLOG_FUNC_CASE1);

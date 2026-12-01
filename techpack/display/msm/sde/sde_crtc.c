@@ -4199,6 +4199,10 @@ static void sde_crtc_enable(struct drm_crtc *crtc,
 	 * msm_atomic_helper_commit_modeset_enables(), so the vote has to be
 	 * taken here: otherwise disp_cc_mdss_byte0_clk is enabled while the
 	 * core rail is still off and never leaves its halt state.
+	 *
+	 * The encoder has its mode_info by now (atomic_mode_set runs in the
+	 * disable half of the same commit), so this vote also carries the
+	 * timer config the RSC needs for its mode2 back-off timers.
 	 */
 	drm_for_each_encoder_mask(encoder, crtc->dev,
 			crtc->state->encoder_mask)

@@ -8,6 +8,7 @@
 #include <linux/slab.h>
 #include <linux/msm-bus.h>
 #include <linux/pm_runtime.h>
+#include <linux/sde_rsc.h>
 #include "dsi_clk.h"
 #include "dsi_defs.h"
 
@@ -427,6 +428,15 @@ static void dsi_link_hs_clk_unprepare(struct dsi_link_hs_clk_info *link_hs_clks)
 static int dsi_link_hs_clk_enable(struct dsi_link_hs_clk_info *link_hs_clks)
 {
 	int rc = 0;
+
+	/*
+	 * Diagnostic: the byte and pixel clock RCGs are fed by the DSI PHY PLL,
+	 * which sits in the MDSS core power domain, and the RSC is the only
+	 * owner of that rail (rsc->fs, the mdss_core_gdsc). Print the rail vote
+	 * right before the byte clock is started so a -EBUSY halt can be tied
+	 * to the rail being down rather than to a bad parent or rate.
+	 */
+	sde_rsc_dump_rail_state("dsi_link_hs_clk_enable");
 
 	rc = clk_enable(link_hs_clks->byte_clk);
 	if (rc) {

@@ -141,8 +141,9 @@ struct sde_rsc_client *sde_encoder_get_rsc_client(struct drm_encoder *encoder);
  * starts the DSI link clocks) use this to take the vote early.
  *
  * The vote does not wait for the RSC state update to complete on vsync: no
- * vsync exists before the link is up. The regular vote from the encoder
- * enable path repeats the update with the timer config and waits there.
+ * vsync exists before the link is up. It does carry the timer config, so the
+ * RSC can program its mode2 back-off timers before it raises the rail; the
+ * regular vote from the encoder enable path only waits for the pending update.
  */
 void sde_encoder_vote_rsc_state(struct drm_encoder *encoder, bool enable);
 
