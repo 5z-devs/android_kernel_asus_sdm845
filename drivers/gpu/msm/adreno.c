@@ -158,14 +158,33 @@ void adreno_writereg64(struct adreno_device *adreno_dev,
 unsigned int adreno_get_rptr(struct adreno_ringbuffer *rb)
 {
 	struct adreno_device *adreno_dev = ADRENO_RB_DEVICE(rb);
+	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
 	unsigned int rptr = 0;
 
 	if (adreno_is_a3xx(adreno_dev))
 		adreno_readreg(adreno_dev, ADRENO_REG_CP_RB_RPTR,
 				&rptr);
-	else {
-		struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
-
+	else if (adreno_is_a6xx(adreno_dev) &&
+			!ADRENO_FEATURE(adreno_dev, ADRENO_APRIV) &&
+			adreno_is_preemption_enabled(adreno_dev)) {
+		/*
+		 * A submission ends with CP_CONTEXT_SWITCH_YIELD and no
+		 * CP_WHERE_AM_I may follow it, so on this CP (no APRIV, i.e.
+		 * CP_RB_CNTL.NO_UPDATE set) the scratch shadow is never updated.
+		 * CP_RB_RPTR only describes the ringbuffer the CP is fetching from,
+		 * so for any other one use the read pointer the CP saves into that
+		 * ringbuffer's preemption record when it switches away and restores
+		 * when it switches back.  It is exactly where the CP stopped, and it
+		 * stays short of wptr when commands were left to be fetched the next
+		 * time the ringbuffer is current.
+		 */
+		if (rb == adreno_dev->cur_rb && kgsl_state_is_awake(device))
+			adreno_readreg(adreno_dev, ADRENO_REG_CP_RB_RPTR,
+					&rptr);
+		else
+			kgsl_sharedmem_readl(&rb->preemption_desc, &rptr,
+				offsetof(struct a6xx_cp_preemption_record, rptr));
+	} else {
 		kgsl_sharedmem_readl(&device->scratch, &rptr,
 				SCRATCH_RPTR_OFFSET(rb->id));
 	}
@@ -3148,25 +3167,34 @@ void adreno_spin_idle_debug(struct adreno_device *adreno_dev,
 		const char *str)
 {
 	struct kgsl_device *device = &adreno_dev->dev;
+	struct adreno_ringbuffer *rb;
 	unsigned int rptr, wptr;
 	unsigned int status, status3, intstatus;
 	unsigned int hwfault, cx_status;
+	int i;
 
 	dev_err(device->dev, str);
 
 	/*
-	 * The idle spin gives up either because the ringbuffer still looks
-	 * non-empty or because the core reports busy. Print both halves so a
-	 * timeout can be attributed without guessing: a stalled shadow rptr or
-	 * a busy core means the CP never retired the packet, while a stale
-	 * host wptr means only the bookkeeping is out of step.
+	 * The idle spin gives up either because a ringbuffer still looks
+	 * non-empty or because the core reports busy. Print the hardware idle
+	 * state, then every ringbuffer: only the current one is described by
+	 * the live CP_RB_RPTR, and a ringbuffer left behind by a preemption
+	 * switch is exactly the case where the host and the CP can disagree
+	 * without it showing up in the current ringbuffer's registers. Each
+	 * stored rptr against its host wptr shows whether the CP saved a read
+	 * pointer that tracks what it actually fetched.
 	 */
-	dev_err(device->dev,
-			" rb=%d rptr_shadow=%8.8X host_wptr=%8.8X hw_idle=%d\n",
-			adreno_dev->cur_rb->id,
-			adreno_get_rptr(adreno_dev->cur_rb),
-			adreno_dev->cur_rb->wptr,
-			adreno_hw_isidle(adreno_dev));
+	dev_err(device->dev, " hw_idle=%d\n", adreno_hw_isidle(adreno_dev));
+
+	FOR_EACH_RINGBUFFER(adreno_dev, rb, i) {
+		rptr = adreno_get_rptr(rb);
+		dev_err(device->dev,
+				" rb[%d]%s rptr=%8.8X host_wptr=%8.8X %s\n",
+				rb->id, rb == adreno_dev->cur_rb ? " (cur)" : "",
+				rptr, rb->wptr,
+				rptr == rb->wptr ? "empty" : "NOT EMPTY");
+	}
 
 	adreno_readreg(adreno_dev, ADRENO_REG_CP_RB_RPTR, &rptr);
 	adreno_readreg(adreno_dev, ADRENO_REG_CP_RB_WPTR, &wptr);
@@ -3276,7 +3304,17 @@ int adreno_idle(struct kgsl_device *device)
 	if (ret)
 		return ret;
 
-	return adreno_spin_idle(adreno_dev, ADRENO_IDLE_TIMEOUT);
+	ret = adreno_spin_idle(adreno_dev, ADRENO_IDLE_TIMEOUT);
+	/*
+	 * A timeout here is the case that otherwise leaves nothing behind but
+	 * -ETIMEDOUT from the suspend path, so print the same ringbuffer state
+	 * the submit spins print. A fault (-EDEADLK) gets a snapshot from the
+	 * fault handler instead.
+	 */
+	if (ret == -ETIMEDOUT)
+		adreno_spin_idle_debug(adreno_dev, "GPU idle timeout\n");
+
+	return ret;
 }
 
 /**
