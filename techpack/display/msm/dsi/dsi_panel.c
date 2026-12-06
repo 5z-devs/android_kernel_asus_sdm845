@@ -60,19 +60,45 @@ u32 bl_level[10]= {0};
  * which needs the legacy qpnp-wled LED class driver. This kernel uses the
  * qcom-spmi-wled backlight class driver instead, so also set the brightness
  * on that backlight device (looked up lazily, it may probe after the panel).
+ *
+ * Resolve it through its device-tree node rather than by BACKLIGHT_RAW: the
+ * SDE connector registers a raw backlight of its own ("panel%u-backlight")
+ * whose update_status calls back into dsi_display_set_backlight(), so taking
+ * that one here would recurse into the panel_lock its caller already holds.
+ *
+ * The result is cached, but a failed lookup is retried: the WLED may probe
+ * after the panel. The reference it takes is never dropped, as the panel and
+ * the WLED live as long as the system does.
  */
+static struct backlight_device *asus_wled_backlight(void)
+{
+	static struct backlight_device *bd;
+	struct device_node *np;
+
+	if (bd)
+		return bd;
+
+	np = of_find_compatible_node(NULL, NULL, "qcom,pmi8998-spmi-wled");
+	if (np) {
+		bd = of_find_backlight_by_node(np);
+		of_node_put(np);
+	}
+
+	return bd;
+}
+
 static void asus_wled_set(struct dsi_backlight_config *bl, int level)
 {
+	struct backlight_device *bd;
 	static bool wled_missing_logged;
 
 	led_trigger_event(bl->wled, level);
 
-	if (!bl->raw_bd)
-		bl->raw_bd = backlight_device_get_by_type(BACKLIGHT_RAW);
-	if (bl->raw_bd) {
-		if (level > bl->raw_bd->props.max_brightness)
-			level = bl->raw_bd->props.max_brightness;
-		backlight_device_set_brightness(bl->raw_bd, level);
+	bd = asus_wled_backlight();
+	if (bd) {
+		if (level > bd->props.max_brightness)
+			level = bd->props.max_brightness;
+		backlight_device_set_brightness(bd, level);
 		wled_missing_logged = false;
 	} else if (!wled_missing_logged) {
 		/*
@@ -898,7 +924,7 @@ static int dsi_panel_wled_register(struct dsi_panel *panel,
 {
 	struct backlight_device *bd;
 
-	bd = backlight_device_get_by_type(BACKLIGHT_RAW);
+	bd = asus_wled_backlight();
 	if (!bd) {
 		DSI_ERR("[%s] fail raw backlight register\n", panel->name);
 		return -EPROBE_DEFER;
