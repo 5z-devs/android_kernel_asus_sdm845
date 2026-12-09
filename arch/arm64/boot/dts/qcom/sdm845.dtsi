@@ -1203,6 +1203,8 @@
 		clock-names = "devfreq_clk";
 		clocks = <&clock_cpucc L3_MISC_VOTE_CLK>;
 		governor = "powersave";
+	};
+
 	bus_proxy_client: qcom,bus_proxy_client {
 		compatible = "qcom,bus-proxy-client";
 		qcom,msm-bus,name = "bus-proxy-client";
