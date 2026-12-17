@@ -1746,7 +1746,7 @@ int sde_rm_cont_splash_res_init(struct msm_drm_private *priv,
 	struct sde_kms *sde_kms = NULL;
 	struct sde_hw_mdp *hw_mdp;
 	struct sde_splash_display *splash_display;
-	u8 intf_sel;
+	u32 intf_sel;
 
 	if (!priv || !rm || !cat || !splash_data) {
 		SDE_ERROR("invalid input parameters\n");
