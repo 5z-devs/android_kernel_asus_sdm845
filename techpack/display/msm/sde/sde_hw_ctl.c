@@ -619,10 +619,12 @@ static inline int sde_hw_ctl_trigger_flush_v1(struct sde_hw_ctl *ctx)
 	return 0;
 }
 
-static inline u32 sde_hw_ctl_get_intf_v1(struct sde_hw_ctl *ctx)
+static inline u32 sde_hw_ctl_get_intf_v1(struct sde_hw_ctl *ctx, u32 hwversion)
 {
 	struct sde_hw_blk_reg_map *c;
 	u32 intf_active;
+
+	(void)hwversion;
 
 	if (!ctx) {
 		pr_err("Invalid input argument\n");
@@ -635,7 +637,7 @@ static inline u32 sde_hw_ctl_get_intf_v1(struct sde_hw_ctl *ctx)
 	return intf_active;
 }
 
-static inline u32 sde_hw_ctl_get_intf(struct sde_hw_ctl *ctx)
+static inline u32 sde_hw_ctl_get_intf(struct sde_hw_ctl *ctx, u32 hwversion)
 {
 	struct sde_hw_blk_reg_map *c;
 	u32 ctl_top;
@@ -649,10 +651,17 @@ static inline u32 sde_hw_ctl_get_intf(struct sde_hw_ctl *ctx)
 
 	c = &ctx->hw;
 	ctl_top = SDE_REG_READ(c, CTL_TOP);
-	intf_num = (ctl_top >> 4) & 0xF;
+	if (!ctl_top)
+		goto end;
 
-	intf_active = intf_num ? BIT(intf_num - 1) : 0;
+	if (IS_SDM845_TARGET(hwversion))
+		intf_active = (ctl_top >> 4) & 0xf;
+	else {
+		intf_num = (ctl_top >> 4) & 0xF;
+		intf_active = intf_num ? BIT(intf_num - 1) : 0;
+	}
 
+end:
 	return intf_active;
 }
 

@@ -422,9 +422,11 @@ struct sde_hw_ctl_ops {
 	/**
 	 * get interfaces for the active CTL .
 	 * @ctx		: ctl path ctx pointer
-	 * @return	: bit mask with the active interfaces for the CTL
+	 * @hwversion : mdss hw version number
+	 * @return	: active interface field on SDM845, or bit mask of
+	 *		  active interfaces on other targets
 	 */
-	u32 (*get_ctl_intf)(struct sde_hw_ctl *ctx);
+	u32 (*get_ctl_intf)(struct sde_hw_ctl *ctx, u32 hwversion);
 
 	/**
 	 * read CTL layers register value and return
