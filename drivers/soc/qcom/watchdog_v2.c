@@ -1232,7 +1232,13 @@ static int __init wdog_reset_init(void)
 	return 0;
 }
 
-late_initcall(wdog_reset_init);
+/*
+ * arch_initcall, not late_initcall: the boot hangs inside a device_initcall
+ * (the adsprpc probe), so anything at late_initcall level never runs and the
+ * reset path would never be armed.  ioremap and the panic notifier list are
+ * both usable this early.
+ */
+arch_initcall(wdog_reset_init);
 
 MODULE_DESCRIPTION("MSM Watchdog Driver");
 MODULE_LICENSE("GPL v2");
