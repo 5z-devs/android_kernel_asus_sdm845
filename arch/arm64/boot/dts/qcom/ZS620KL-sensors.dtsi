@@ -51,6 +51,7 @@
 &pmi8998_haptics {
 	status = "okay";
 	compatible = "qcom,qpnp-haptics";
+	qcom,pmic-revid = <&pmi8998_revid>;
 	qcom,pmic-misc = <&pmi8998_misc>;
 	qcom,misc-clk-trim-error-reg = <0xf3>;
 	qcom,actuator-type = <0>;
