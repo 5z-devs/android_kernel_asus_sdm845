@@ -683,9 +683,16 @@
 			compatible = "ramoops";
 			reg = <0 0x97f00000 0 0x00400000>;
 			record-size = <0x40000>; /*256x1024*/
-			console-size = <0x40000>;
+			/*
+			 * A bringup boot prints more than 256 KB before it
+			 * hangs, so a 256 KB console zone wraps and drops the
+			 * early boot -- which is where the drivers we are
+			 * debugging initialise.  Take the space from pmsg,
+			 * which nothing on this device reads.
+			 */
+			console-size = <0x100000>;
 			ftrace-size = <0x40000>;
-			pmsg-size = <0x200000>;
+			pmsg-size = <0x100000>;
 			ecc-size = <0x10>;
 		};
 	};
