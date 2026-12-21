@@ -1522,6 +1522,10 @@
 			<&clock_gcc GCC_SDCC2_APPS_CLK>;
 		clock-names = "iface_clk", "core_clk";
 
+		/* Add support for gcc hw reset */
+		resets = <&clock_gcc GCC_SDCC2_BCR>;
+		reset-names = "core_reset";
+
 		/* PM QoS */
 		qcom,pm-qos-irq-type = "affine_irq";
 		qcom,pm-qos-irq-latency = <70 70>;
