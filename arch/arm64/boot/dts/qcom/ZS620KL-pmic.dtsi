@@ -103,13 +103,10 @@
        chan@76 {
                label = "water_detection_adc";
                reg = <0x76>;
-               qcom,decimation = <2>;
-               qcom,pre-div-channel-scaling = <0>;
-               qcom,calibration-type = "absolute";
-               qcom,scale-function = <0>;
-               qcom,hw-settle-time = <2>;
-               qcom,fast-avg-setup = <0>;
-               qcom,cal-val = <0>;
+               qcom,decimation = <1024>;
+               qcom,pre-scaling = <1 1>;
+               qcom,hw-settle-time = <200>;
+               qcom,scale-fn-type = <ADC_SCALE_HW_CALIB_DEFAULT>;
        };
 /* ASUS_BSP steven1_wang: add for water detection adc --- */
 
@@ -117,37 +114,47 @@
 	chan@4e {
 		label = "ufs_therm";
 		reg = <0x4e>;
-		qcom,decimation = <2>;
-		qcom,pre-div-channel-scaling = <0>;
-		qcom,calibration-type = "ratiometric";
-		qcom,scale-function = <2>;
-		qcom,hw-settle-time = <2>;
-		qcom,fast-avg-setup = <0>;
+		qcom,decimation = <1024>;
+		qcom,pre-scaling = <1 1>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,scale-fn-type = <ADC_SCALE_HW_CALIB_THERM_100K_PULLUP>;
 	};
 
 	chan@50 {
 		label = "pa_therm2";
 		reg = <0x50>;
-		qcom,decimation = <2>;
-		qcom,pre-div-channel-scaling = <0>;
-		qcom,calibration-type = "ratiometric";
-		qcom,scale-function = <2>;
-		qcom,hw-settle-time = <2>;
-		qcom,fast-avg-setup = <0>;
+		qcom,decimation = <1024>;
+		qcom,pre-scaling = <1 1>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,scale-fn-type = <ADC_SCALE_HW_CALIB_THERM_100K_PULLUP>;
 	};
 /* ASUS_BSP guochang: add for pm845 adc --- */
 };
 
 &pm8998_adc_tm {
+	/*
+	 * The 4.19 adc-tm driver pairs every channel node with an entry in
+	 * io-channels and refuses to probe when the counts differ, so the
+	 * three ZS620KL channels have to be listed alongside the five the
+	 * MTP overlay already declares.
+	 */
+	io-channels = <&pm8998_vadc ADC_VPH_PWR>,
+			<&pm8998_vadc ADC_XO_THERM_PU2>,
+			<&pm8998_vadc ADC_AMUX_THM1_PU2>,
+			<&pm8998_vadc ADC_AMUX_THM3_PU2>,
+			<&pm8998_vadc ADC_AMUX_THM5_PU2>,
+			<&pm8998_vadc ADC_GPIO5_PU3>,
+			<&pm8998_vadc ADC_AMUX_THM2_PU2>,
+			<&pm8998_vadc ADC_AMUX_THM4_PU2>;
+
 /* ASUS_BSP steven1_wang: add for water detection adc +++ */
        chan@76 {
                label = "water_detection_adc_tm";
                reg = <0x76>;
-               qcom,pre-div-channel-scaling = <0>;
-               qcom,calibration-type = "absolute";
-               qcom,scale-function = <0>;
-               qcom,hw-settle-time = <2>;
-               qcom,btm-channel-number = <0x98>;
+               qcom,prescaling = <1>;
+               qcom,hw-settle-time = <200>;
        };
 /* ASUS_BSP steven1_wang: add for water detection adc --- */
 
@@ -155,23 +162,17 @@
 	chan@4e {
 		label = "ufs_therm";
 		reg = <0x4e>;
-		qcom,pre-div-channel-scaling = <0>;
-		qcom,calibration-type = "ratiometric";
-		qcom,scale-function = <2>;
-		qcom,hw-settle-time = <2>;
-		qcom,btm-channel-number = <0x88>;
-		qcom,thermal-node;
+		qcom,prescaling = <1>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
 	};
 
 	chan@50 {
 		label = "pa_therm2";
 		reg = <0x50>;
-		qcom,pre-div-channel-scaling = <0>;
-		qcom,calibration-type = "ratiometric";
-		qcom,scale-function = <2>;
-		qcom,hw-settle-time = <2>;
-		qcom,btm-channel-number = <0x90>;
-		qcom,thermal-node;
+		qcom,prescaling = <1>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
 	};
 /* ASUS_BSP guochang: add for pm845 adc --- */
 };
