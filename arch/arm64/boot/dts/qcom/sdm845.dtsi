@@ -547,7 +547,7 @@
 
 		qseecom_mem: qseecom_region@0x8ab00000 {
 			compatible = "shared-dma-pool";
-			no-map;
+			reusable;
 			reg = <0 0x8ab00000 0 0x1400000>;
 		};
 
