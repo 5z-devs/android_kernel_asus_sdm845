@@ -762,7 +762,25 @@ static irqreturn_t wdog_bark_handler(int irq, void *dev_id)
 	if (wdog_dd->do_ipi_ping)
 		dump_cpu_alive_mask(wdog_dd);
 
-	msm_trigger_wdog_bite();
+	dev_err(wdog_dd->dev,
+		"Wdog - STS: 0x%x, CTL: 0x%x, BARK TIME: 0x%x, BITE TIME: 0x%x\n",
+		__raw_readl(wdog_dd->base + WDT0_STS),
+		__raw_readl(wdog_dd->base + WDT0_EN),
+		__raw_readl(wdog_dd->base + WDT0_BARK_TIME),
+		__raw_readl(wdog_dd->base + WDT0_BITE_TIME));
+
+	/*
+	 * Panic instead of letting the hardware bite.  A bite resets the SoC
+	 * with nothing written to pstore, so the reason the pet thread stopped
+	 * is lost; a panic runs kmsg_dump() and leaves dmesg-ramoops-0 behind.
+	 * panic_wdog_handler() then pushes the bark and bite times out by
+	 * panic_timeout + 10 seconds, which is long enough for the dump to
+	 * land, and the watchdog resets the device afterwards.
+	 *
+	 * smp_send_stop() inside panic() gives a stuck CPU one second and then
+	 * carries on, so a CPU wedged in an SMC call does not stop the dump.
+	 */
+	panic("Watchdog bark: the pet thread stopped running\n");
 	return IRQ_HANDLED;
 }
 
