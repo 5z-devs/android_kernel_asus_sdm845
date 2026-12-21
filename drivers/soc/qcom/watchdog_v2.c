@@ -72,6 +72,17 @@ static struct msm_watchdog_data *wdog_data;
 
 static int cpu_idle_pc_state[NR_CPUS];
 
+/*
+ * The bark interrupt is GIC_SPI 0, and gic_dist_init() points every SPI at
+ * the boot CPU, so a boot CPU that is stuck inside an SMC call can never take
+ * it and the hardware bites with nothing written to pstore.  These per-CPU
+ * timers are the software equivalent: every CPU that is still scheduling
+ * checks whether the pet thread has gone quiet, and the first one to notice
+ * panics.  A PPI timer is delivered to its own CPU, so this does not depend
+ * on which CPU is the stuck one.
+ */
+static DEFINE_PER_CPU(struct timer_list, wdog_check_timer);
+
 struct irq_info {
 	unsigned int irq;
 	unsigned int total_count;
@@ -694,6 +705,7 @@ static int msm_watchdog_remove(struct platform_device *pdev)
 {
 	struct msm_watchdog_data *wdog_dd =
 			(struct msm_watchdog_data *)platform_get_drvdata(pdev);
+	int cpu;
 
 	if (!ipi_en)
 		cpu_pm_unregister_notifier(&wdog_cpu_pm_nb);
@@ -708,6 +720,8 @@ static int msm_watchdog_remove(struct platform_device *pdev)
 		free_percpu(wdog_dd->wdog_cpu_dd);
 	dev_info(wdog_dd->dev, "MSM Watchdog Exit - Deactivated\n");
 	del_timer_sync(&wdog_dd->pet_timer);
+	for_each_possible_cpu(cpu)
+		del_timer_sync(per_cpu_ptr(&wdog_check_timer, cpu));
 	kthread_stop(wdog_dd->watchdog_task);
 	flush_work(&wdog_dd->irq_counts_work);
 	log_buf_remove();
@@ -869,12 +883,30 @@ static void log_buf_init(void)
 static void log_buf_init(void)  { return; }
 #endif
 
+static void wdog_check_fn(struct timer_list *t)
+{
+	struct msm_watchdog_data *wdog_dd = wdog_data;
+	unsigned long long now, limit;
+
+	if (!wdog_dd || !wdog_dd->enabled)
+		return;
+
+	now = sched_clock();
+	limit = (unsigned long long)wdog_dd->bark_time * 1000000ULL;
+	if (now - wdog_dd->last_pet > limit)
+		panic("Watchdog: no pet for %llu ms, CPU %d still scheduling\n",
+		      (now - wdog_dd->last_pet) / 1000000ULL,
+		      raw_smp_processor_id());
+
+	mod_timer(t, jiffies + msecs_to_jiffies(wdog_dd->pet_time / 2));
+}
+
 static void init_watchdog_data(struct msm_watchdog_data *wdog_dd)
 {
 	unsigned long delay_time;
 	uint32_t val;
 	u64 timeout;
-	int ret;
+	int ret, cpu;
 
 	/*
 	 * Disable the watchdog for cluster 1 so that cluster 0 watchdog will
@@ -944,6 +976,15 @@ static void init_watchdog_data(struct msm_watchdog_data *wdog_dd)
 		enable_percpu_irq(wdog_dd->bark_irq, 0);
 	if (!ipi_en)
 		cpu_pm_register_notifier(&wdog_cpu_pm_nb);
+
+	for_each_online_cpu(cpu) {
+		struct timer_list *check = per_cpu_ptr(&wdog_check_timer, cpu);
+
+		timer_setup(check, wdog_check_fn, 0);
+		check->expires = jiffies + msecs_to_jiffies(wdog_dd->pet_time / 2);
+		add_timer_on(check, cpu);
+	}
+
 	dev_info(wdog_dd->dev, "MSM Watchdog Initialized\n");
 }
 
