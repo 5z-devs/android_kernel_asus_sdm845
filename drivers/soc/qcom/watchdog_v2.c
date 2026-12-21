@@ -84,6 +84,12 @@ static int cpu_idle_pc_state[NR_CPUS];
 static DEFINE_PER_CPU(struct timer_list, wdog_check_timer);
 static DEFINE_PER_CPU(bool, wdog_check_reported);
 
+/*
+ * Set once the panic path has armed the watchdog for a reset, so the bark
+ * handler knows to let the bite happen instead of panicking again.
+ */
+static bool wdog_reset_armed;
+
 struct irq_info {
 	unsigned int irq;
 	unsigned int total_count;
@@ -785,6 +791,14 @@ static irqreturn_t wdog_bark_handler(int irq, void *dev_id)
 		__raw_readl(wdog_dd->base + WDT0_BITE_TIME));
 
 	/*
+	 * If the panic path armed us for a reset, this bark is that timer
+	 * expiring and the bite is what we want: return and let the hardware
+	 * finish, rather than panicking again from inside a panic.
+	 */
+	if (wdog_reset_armed)
+		return IRQ_HANDLED;
+
+	/*
 	 * Panic instead of letting the hardware bite.  A bite resets the SoC
 	 * with nothing written to pstore, so the reason the pet thread stopped
 	 * is lost; a panic runs kmsg_dump() and leaves dmesg-ramoops-0 behind.
@@ -1147,5 +1161,78 @@ static int init_watchdog(void)
 }
 
 pure_initcall(init_watchdog);
+
+/*
+ * Last-resort reset for the panic path.
+ *
+ * panic() ends in emergency_restart(), which on arm64 is a PSCI SMC.  If SMC
+ * calls are broken -- which is the failure being chased here -- that call
+ * never returns and the device sits in the panic path with the ramoops record
+ * written but DRAM alive only until someone cuts power.  That is why a panic
+ * on this tree produces a record nobody can read.
+ *
+ * Arm the APCS watchdog instead.  It is a hardware block that resets the SoC
+ * on its own with no SMC involved, and a watchdog reset leaves the PMIC
+ * powered, so DRAM survives and the record is still there on the next boot.
+ *
+ * The mapping is taken here rather than from the driver's private data so
+ * this works even if msm_watchdog_probe() never ran, and panic_timeout is
+ * forced to 0 so panic() does not call emergency_restart() at all: the point
+ * is to never enter the SMC that hangs.  panic_wdog_handler() runs before
+ * this and, with panic_timeout 0, disables the watchdog; this re-enables it.
+ *
+ * BARK is 8 s and BITE 9 s.  The bite is what resets the SoC, and 9 s is far
+ * more than kmsg_dump() needs to write the record.
+ */
+#define WDOG_RESET_PHYS_BASE	0x17980000
+#define WDOG_RESET_SIZE		0x1000
+#define WDOG_RESET_BARK_MS	8000
+#define WDOG_RESET_BITE_MS	9000
+
+static void __iomem *wdog_reset_base;
+static struct notifier_block wdog_reset_blk;
+
+static int wdog_reset_panic(struct notifier_block *nb, unsigned long event,
+			    void *ptr)
+{
+	if (!wdog_reset_base)
+		return NOTIFY_DONE;
+
+	wdog_reset_armed = true;
+
+	__raw_writel((WDT_HZ * WDOG_RESET_BARK_MS) / 1000,
+		     wdog_reset_base + WDT0_BARK_TIME);
+	__raw_writel((WDT_HZ * WDOG_RESET_BITE_MS) / 1000,
+		     wdog_reset_base + WDT0_BITE_TIME);
+	__raw_writel(BIT(EN), wdog_reset_base + WDT0_EN);
+	mb();
+	__raw_writel(1, wdog_reset_base + WDT0_RST);
+	mb();
+
+	pr_emerg("watchdog: armed for a %d ms hardware reset, no SMC involved\n",
+		 WDOG_RESET_BITE_MS);
+	return NOTIFY_DONE;
+}
+
+static int __init wdog_reset_init(void)
+{
+	wdog_reset_base = ioremap(WDOG_RESET_PHYS_BASE, WDOG_RESET_SIZE);
+	if (!wdog_reset_base) {
+		pr_err("watchdog: cannot map the APCS watchdog for reset\n");
+		return 0;
+	}
+
+	panic_timeout = 0;
+
+	wdog_reset_blk.notifier_call = wdog_reset_panic;
+	atomic_notifier_chain_register(&panic_notifier_list, &wdog_reset_blk);
+
+	pr_info("watchdog: reset path armed at %#x, panic_timeout forced to 0\n",
+		WDOG_RESET_PHYS_BASE);
+	return 0;
+}
+
+late_initcall(wdog_reset_init);
+
 MODULE_DESCRIPTION("MSM Watchdog Driver");
 MODULE_LICENSE("GPL v2");
