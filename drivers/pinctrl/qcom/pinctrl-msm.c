@@ -612,12 +612,13 @@ static void msm_gpio_dbg_show(struct seq_file *s, struct gpio_chip *chip)
 	unsigned gpio = chip->base;
 	unsigned i;
 
-	for (i = 0; i < chip->ngpio; i++, gpio++)
+	for (i = 0; i < chip->ngpio; i++, gpio++) {
 		if ((i >= 0 && i <= 3) || (i >= 81 && i <= 84)) {
-			seq_printf(s, " gpio%d tz protected gpio, skip \n",i);
+			seq_printf(s, " gpio%d tz protected gpio, skip\n", i);
 			continue;
 		}
 		msm_gpio_dbg_show_one(s, NULL, chip, i, gpio);
+	}
 }
 
 #else
