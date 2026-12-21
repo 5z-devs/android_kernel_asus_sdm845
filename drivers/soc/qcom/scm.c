@@ -12,6 +12,7 @@
 #include <linux/init.h>
 #include <linux/delay.h>
 #include <linux/timer.h>
+#include <linux/kmsg_dump.h>
 
 #include <asm/cacheflush.h>
 #include <asm/compiler.h>
@@ -382,6 +383,17 @@ static void scm_hang_fn(struct timer_list *t)
 	smp_mb();
 	if (!atomic_read(&scm_hang_armed))
 		return;
+
+	pr_emerg("SCM call %#x did not return within %d ms\n",
+		 scm_hang_fn_id, SCM_HANG_TIMEOUT_MS);
+
+	/*
+	 * Write the record here rather than leaving it to panic(): if the
+	 * panic path is what is broken, this still lands, and a second record
+	 * from panic() itself is harmless.  Two records is itself the answer
+	 * to "does kmsg_dump work".
+	 */
+	kmsg_dump(KMSG_DUMP_PANIC);
 
 	panic("SCM call %#x did not return within %d ms\n",
 	      scm_hang_fn_id, SCM_HANG_TIMEOUT_MS);
