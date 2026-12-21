@@ -82,6 +82,7 @@ static int cpu_idle_pc_state[NR_CPUS];
  * on which CPU is the stuck one.
  */
 static DEFINE_PER_CPU(struct timer_list, wdog_check_timer);
+static DEFINE_PER_CPU(bool, wdog_check_reported);
 
 struct irq_info {
 	unsigned int irq;
@@ -887,16 +888,21 @@ static void wdog_check_fn(struct timer_list *t)
 {
 	struct msm_watchdog_data *wdog_dd = wdog_data;
 	unsigned long long now, limit;
+	int cpu = raw_smp_processor_id();
 
 	if (!wdog_dd || !wdog_dd->enabled)
 		return;
+
+	if (!per_cpu(wdog_check_reported, cpu)) {
+		per_cpu(wdog_check_reported, cpu) = true;
+		pr_info("watchdog: check timer running on CPU %d\n", cpu);
+	}
 
 	now = sched_clock();
 	limit = (unsigned long long)wdog_dd->bark_time * 1000000ULL;
 	if (now - wdog_dd->last_pet > limit)
 		panic("Watchdog: no pet for %llu ms, CPU %d still scheduling\n",
-		      (now - wdog_dd->last_pet) / 1000000ULL,
-		      raw_smp_processor_id());
+		      (now - wdog_dd->last_pet) / 1000000ULL, cpu);
 
 	mod_timer(t, jiffies + msecs_to_jiffies(wdog_dd->pet_time / 2));
 }
@@ -984,6 +990,8 @@ static void init_watchdog_data(struct msm_watchdog_data *wdog_dd)
 		check->expires = jiffies + msecs_to_jiffies(wdog_dd->pet_time / 2);
 		add_timer_on(check, cpu);
 	}
+	pr_info("watchdog: armed %d check timers, bark %u ms, pet %u ms\n",
+		num_online_cpus(), wdog_dd->bark_time, wdog_dd->pet_time);
 
 	dev_info(wdog_dd->dev, "MSM Watchdog Initialized\n");
 }
