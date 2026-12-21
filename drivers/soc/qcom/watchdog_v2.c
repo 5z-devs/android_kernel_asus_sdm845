@@ -22,6 +22,7 @@
 #include <linux/cpu.h>
 #include <linux/cpu_pm.h>
 #include <linux/platform_device.h>
+#include <linux/of_platform.h>
 #include <linux/wait.h>
 #include <soc/qcom/scm.h>
 #include <soc/qcom/memory_dump.h>
@@ -1239,6 +1240,63 @@ static int __init wdog_reset_init(void)
  * both usable this early.
  */
 arch_initcall(wdog_reset_init);
+
+/*
+ * TEMPORARY panic self-test.  Remove this whole block, and the two lines it
+ * adds to the report, before this tree goes anywhere near a real build.
+ *
+ * The boot hangs inside a device_initcall, so this has to be scheduled from
+ * an initcall that runs before that: fs_initcall is level 5, the adsprpc
+ * probe is level 6.  The work itself runs on system_wq, so it fires even
+ * though the boot CPU is stuck in the SMC.
+ *
+ * One boot then answers all three questions at once: does a panic produce a
+ * dmesg-ramoops-0 record, does the APCS bite reset the device, and does the
+ * record survive that reset.
+ */
+#define WDOG_SELFTEST_DELAY_MS	20000
+
+static void wdog_selftest_work(struct work_struct *work)
+{
+	pr_emerg("z01r panic self-test: panicking now\n");
+	panic("z01r panic self-test");
+}
+
+static DECLARE_DELAYED_WORK(wdog_selftest, wdog_selftest_work);
+
+static bool ramoops_bound(void)
+{
+	struct device_node *np;
+	struct platform_device *pdev;
+	bool bound = false;
+
+	np = of_find_compatible_node(NULL, NULL, "ramoops");
+	if (!np)
+		return false;
+
+	pdev = of_find_device_by_node(np);
+	if (pdev) {
+		bound = pdev->dev.driver != NULL;
+		of_dev_put(pdev);
+	}
+
+	of_node_put(np);
+	return bound;
+}
+
+static int __init wdog_selftest_init(void)
+{
+	pr_info("z01r panic self-test: ramoops %s, reset path %s, panic in %d ms\n",
+		ramoops_bound() ? "bound" : "NOT bound",
+		wdog_reset_base ? "armed" : "NOT armed",
+		WDOG_SELFTEST_DELAY_MS);
+
+	schedule_delayed_work(&wdog_selftest,
+			      msecs_to_jiffies(WDOG_SELFTEST_DELAY_MS));
+	return 0;
+}
+
+fs_initcall(wdog_selftest_init);
 
 MODULE_DESCRIPTION("MSM Watchdog Driver");
 MODULE_LICENSE("GPL v2");
