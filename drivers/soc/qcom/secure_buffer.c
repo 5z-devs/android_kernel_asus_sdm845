@@ -371,13 +371,32 @@ int hyp_assign_phys(phys_addr_t addr, u64 size, u32 *source_vm_list,
 			int *dest_perms, int dest_nelems)
 {
 	struct sg_table table;
+	struct scatterlist *sg;
+	phys_addr_t curr_addr = addr;
+	u64 remaining = size;
+	unsigned int nents, i;
 	int ret;
 
-	ret = sg_alloc_table(&table, 1, GFP_KERNEL);
+	/*
+	 * The hypervisor takes the range as a list of sections and rejects a
+	 * section larger than BATCH_MAX_SIZE, so hand the batcher one entry per
+	 * chunk instead of the whole range as a single section.  A range that
+	 * crosses the 4 GB boundary is also rejected, and chunking keeps every
+	 * section on one side of it.
+	 */
+	nents = max_t(unsigned int, DIV_ROUND_UP(size, BATCH_MAX_SIZE), 1);
+
+	ret = sg_alloc_table(&table, nents, GFP_KERNEL);
 	if (ret)
 		return ret;
 
-	sg_set_page(table.sgl, phys_to_page(addr), size, 0);
+	for_each_sg(table.sgl, sg, nents, i) {
+		u64 chunk = min_t(u64, remaining, BATCH_MAX_SIZE);
+
+		sg_set_page(sg, phys_to_page(curr_addr), chunk, 0);
+		curr_addr += chunk;
+		remaining -= chunk;
+	}
 
 	ret = hyp_assign_table(&table, source_vm_list, source_nelems,
 			       dest_vmids, dest_perms, dest_nelems);
