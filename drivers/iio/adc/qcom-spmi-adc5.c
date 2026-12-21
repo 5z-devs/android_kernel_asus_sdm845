@@ -987,6 +987,9 @@ static const struct adc_channels adc_chans_rev2[ADC_MAX_CHANNEL] = {
 					SCALE_HW_CALIB_THERM_100K_PULLUP)
 	[ADC_XO_THERM_PU2]	= ADC_CHAN_TEMP("xo_therm", 1,
 					SCALE_HW_CALIB_THERM_100K_PULLUP)
+	/* ZS620KL water detection: PM8998 GPIO12, 400k pull-up, 1:1 scaling */
+	[ADC_GPIO5_PU3]		= ADC_CHAN_VOLT("gpio5_pu3", 1,
+					SCALE_HW_CALIB_DEFAULT)
 	[ANA_IN]		= ADC_CHAN_TEMP("drax_temp", 1,
 					SCALE_HW_CALIB_PMIC_THERM)
 };

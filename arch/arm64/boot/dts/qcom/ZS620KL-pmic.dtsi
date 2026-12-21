@@ -220,6 +220,8 @@
        pinctrl-0 = <&water_detection_adc_default>;
        qcom,water-detection-vadc = <&pm8998_vadc>;
        qcom,water-detection-adc_tm = <&pm8998_adc_tm>;
+       io-channels = <&pmi8998_rradc 0>, <&pm8998_vadc ADC_GPIO5_PU3>;
+       io-channel-names = "rradc_batt_id", "water-detection";
 /* ASUS_BSP steven1_wang: add for water detection adc --- */
 
     qcom,fg-force-load-profile;
