@@ -11,6 +11,7 @@
 #include <linux/err.h>
 #include <linux/init.h>
 #include <linux/delay.h>
+#include <linux/timer.h>
 
 #include <asm/cacheflush.h>
 #include <asm/compiler.h>
@@ -348,6 +349,72 @@ static int allocate_extra_arg_buffer(struct scm_desc *desc, gfp_t flags)
 	return 0;
 }
 
+/*
+ * SCM hang detector.
+ *
+ * An SMC that never returns leaves the calling CPU inside EL3 with no way to
+ * report anything: the hardware watchdog bites and the reason is lost.  Arm a
+ * timer on a different CPU before the call and cancel it when the call
+ * returns, so a call that never comes back is caught by a CPU that is still
+ * scheduling and can panic with the function id.  This does not depend on the
+ * watchdog driver, on its pet thread, or on which CPU is the stuck one.
+ *
+ * The threshold is deliberately far above any real call.  The slowest SMC in
+ * the build 27 and build 29 logs is 0.7 ms, so 5 s is roughly 7000x the worst
+ * observed, and it still fires well before the watchdog bark at 11 s.
+ */
+#define SCM_HANG_TIMEOUT_MS	5000
+
+static struct timer_list scm_hang_timer;
+static atomic_t scm_hang_armed = ATOMIC_INIT(0);
+static u32 scm_hang_fn_id;
+
+static void scm_hang_fn(struct timer_list *t)
+{
+	if (!atomic_read(&scm_hang_armed))
+		return;
+
+	/*
+	 * Re-read after the timer has fired: if the call returned between the
+	 * timer expiring and this running, scm_hang_disarm() has already
+	 * cleared the flag and there is nothing to report.
+	 */
+	smp_mb();
+	if (!atomic_read(&scm_hang_armed))
+		return;
+
+	panic("SCM call %#x did not return within %d ms\n",
+	      scm_hang_fn_id, SCM_HANG_TIMEOUT_MS);
+}
+
+static void scm_hang_arm(u32 fn_id)
+{
+	int self, cpu;
+
+	self = get_cpu();
+	cpu = cpumask_first(cpu_online_mask);
+	if (cpu == self)
+		cpu = cpumask_next(cpu, cpu_online_mask);
+	put_cpu();
+
+	if (cpu >= nr_cpu_ids)
+		return;
+
+	scm_hang_fn_id = fn_id;
+	timer_setup(&scm_hang_timer, scm_hang_fn, 0);
+	scm_hang_timer.expires = jiffies + msecs_to_jiffies(SCM_HANG_TIMEOUT_MS);
+	atomic_set(&scm_hang_armed, 1);
+	add_timer_on(&scm_hang_timer, cpu);
+}
+
+static void scm_hang_disarm(void)
+{
+	if (!atomic_xchg(&scm_hang_armed, 0))
+		return;
+
+	del_timer_sync(&scm_hang_timer);
+}
+
 static int __scm_call2(u32 fn_id, struct scm_desc *desc, bool retry)
 {
 	int arglen = desc->arginfo & 0xf;
@@ -372,6 +439,7 @@ static int __scm_call2(u32 fn_id, struct scm_desc *desc, bool retry)
 
 		desc->ret[0] = desc->ret[1] = desc->ret[2] = 0;
 
+		scm_hang_arm(fn_id);
 		if (scm_version == SCM_ARMV8_64)
 			ret = __scm_call_armv8_64(x0, desc->arginfo,
 						  desc->args[0], desc->args[1],
@@ -384,6 +452,7 @@ static int __scm_call2(u32 fn_id, struct scm_desc *desc, bool retry)
 						  desc->args[2], desc->x5,
 						  &desc->ret[0], &desc->ret[1],
 						  &desc->ret[2]);
+		scm_hang_disarm();
 
 		if (SCM_SVC_ID(fn_id) == SCM_SVC_LMH)
 			mutex_unlock(&scm_lmh_lock);
