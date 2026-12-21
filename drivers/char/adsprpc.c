@@ -5309,16 +5309,29 @@ static int fastrpc_probe(struct platform_device *pdev)
 		if (range.addr && !of_property_read_bool(dev->of_node,
 							 "restrict-access")) {
 			int srcVM[1] = {VMID_HLOS};
-			int destVM[4] = {VMID_HLOS, VMID_MSS_MSA, VMID_SSC_Q6,
-						VMID_ADSP_Q6};
-			int destVMperm[4] = {PERM_READ | PERM_WRITE | PERM_EXEC,
-				PERM_READ | PERM_WRITE | PERM_EXEC,
-				PERM_READ | PERM_WRITE | PERM_EXEC,
-				PERM_READ | PERM_WRITE | PERM_EXEC,
-				};
+			/*
+			 * EXPERIMENT, not a fix: an HLOS-to-HLOS no-op assign.
+			 *
+			 * LINA-5 narrowed every failing hyp_assign() in builds
+			 * 25, 27 and 29 to one field: the destination VMID
+			 * list, with VMID_MSS_MSA the only entry common to all
+			 * of them.  Size is not it (5 MB worked on 4.9, 2 MB
+			 * hangs, 4 KB works), nor perms, nor dest count, nor
+			 * the address.  Dropping to a single HLOS destination
+			 * makes this a control: if it returns 0 then the SMC
+			 * path, the extra-arg buffer, the descriptor and the
+			 * range size are all exonerated and the VMID is
+			 * confirmed; if it still hangs, size matters after all
+			 * and the VMID theory is dead.
+			 *
+			 * Do not mistake this for a working configuration if it
+			 * lands in a boot that gets further.
+			 */
+			int destVM[1] = {VMID_HLOS};
+			int destVMperm[1] = {PERM_READ | PERM_WRITE};
 
 			err = hyp_assign_phys(range.addr, range.size,
-					srcVM, 1, destVM, destVMperm, 4);
+					srcVM, 1, destVM, destVMperm, 1);
 			if (err)
 				goto bail;
 			me->range.addr = range.addr;
