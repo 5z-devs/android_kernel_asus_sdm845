@@ -119,41 +119,6 @@ static ssize_t spm_target_link_state_show(struct device *dev,
 				ufs_pm_lvl_states[hba->spm_lvl].link_state));
 }
 
-static void ufshcd_auto_hibern8_update(struct ufs_hba *hba, u32 ahit)
-{
-	unsigned long flags;
-
-	if (!ufshcd_is_auto_hibern8_supported(hba))
-		return;
-
-	spin_lock_irqsave(hba->host->host_lock, flags);
-	if (hba->ahit == ahit)
-		goto out_unlock;
-	if (!pm_runtime_suspended(hba->dev)) {
-		spin_unlock_irqrestore(hba->host->host_lock, flags);
-		pm_runtime_get_sync(hba->dev);
-		ufshcd_hold(hba, false);
-		down_write(&hba->lock);
-		ufshcd_scsi_block_requests(hba);
-		/* wait for all the outstanding requests to finish */
-		ufshcd_wait_for_doorbell_clr(hba, U64_MAX);
-		spin_lock_irqsave(hba->host->host_lock, flags);
-		hba->ahit = ahit;
-		ufshcd_writel(hba, hba->ahit, REG_AUTO_HIBERNATE_IDLE_TIMER);
-		/* Make sure the timer gets applied before further operations */
-		mb();
-		spin_unlock_irqrestore(hba->host->host_lock, flags);
-		up_write(&hba->lock);
-		ufshcd_scsi_unblock_requests(hba);
-		ufshcd_release(hba, false);
-		pm_runtime_put(hba->dev);
-		return;
-	}
-	hba->ahit = ahit;
-out_unlock:
-	spin_unlock_irqrestore(hba->host->host_lock, flags);
-}
-
 /* Convert Auto-Hibernate Idle Timer register value to microseconds */
 static int ufshcd_ahit_to_us(u32 ahit)
 {
@@ -164,18 +129,6 @@ static int ufshcd_ahit_to_us(u32 ahit)
 		timer *= UFSHCI_AHIBERN8_SCALE_FACTOR;
 
 	return timer;
-}
-
-/* Convert microseconds to Auto-Hibernate Idle Timer register value */
-static u32 ufshcd_us_to_ahit(unsigned int timer)
-{
-	unsigned int scale;
-
-	for (scale = 0; timer > UFSHCI_AHIBERN8_TIMER_MASK; ++scale)
-		timer /= UFSHCI_AHIBERN8_SCALE_FACTOR;
-
-	return FIELD_PREP(UFSHCI_AHIBERN8_TIMER_MASK, timer) |
-	       FIELD_PREP(UFSHCI_AHIBERN8_SCALE_MASK, scale);
 }
 
 static ssize_t auto_hibern8_show(struct device *dev,

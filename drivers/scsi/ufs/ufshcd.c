@@ -2888,6 +2888,53 @@ static ssize_t ufshcd_hibern8_on_idle_delay_store(struct device *dev,
 	return count;
 }
 
+/* Convert microseconds to Auto-Hibernate Idle Timer register value */
+u32 ufshcd_us_to_ahit(unsigned int timer)
+{
+	unsigned int scale;
+
+	for (scale = 0; timer > UFSHCI_AHIBERN8_TIMER_MASK; ++scale)
+		timer /= UFSHCI_AHIBERN8_SCALE_FACTOR;
+
+	return FIELD_PREP(UFSHCI_AHIBERN8_TIMER_MASK, timer) |
+	       FIELD_PREP(UFSHCI_AHIBERN8_SCALE_MASK, scale);
+}
+
+void ufshcd_auto_hibern8_update(struct ufs_hba *hba, u32 ahit)
+{
+	unsigned long flags;
+
+	if (!ufshcd_is_auto_hibern8_supported(hba))
+		return;
+
+	spin_lock_irqsave(hba->host->host_lock, flags);
+	if (hba->ahit == ahit)
+		goto out_unlock;
+	if (!pm_runtime_suspended(hba->dev)) {
+		spin_unlock_irqrestore(hba->host->host_lock, flags);
+		pm_runtime_get_sync(hba->dev);
+		ufshcd_hold(hba, false);
+		down_write(&hba->lock);
+		ufshcd_scsi_block_requests(hba);
+		/* wait for all the outstanding requests to finish */
+		ufshcd_wait_for_doorbell_clr(hba, U64_MAX);
+		spin_lock_irqsave(hba->host->host_lock, flags);
+		hba->ahit = ahit;
+		ufshcd_writel(hba, hba->ahit, REG_AUTO_HIBERNATE_IDLE_TIMER);
+		/* Make sure the timer gets applied before further operations */
+		mb();
+		spin_unlock_irqrestore(hba->host->host_lock, flags);
+		up_write(&hba->lock);
+		ufshcd_scsi_unblock_requests(hba);
+		ufshcd_release(hba, false);
+		pm_runtime_put(hba->dev);
+		return;
+	}
+	hba->ahit = ahit;
+out_unlock:
+	spin_unlock_irqrestore(hba->host->host_lock, flags);
+}
+
 static ssize_t ufshcd_hibern8_on_idle_enable_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
@@ -2911,6 +2958,13 @@ static ssize_t ufshcd_hibern8_on_idle_enable_store(struct device *dev,
 	if (value == hba->hibern8_on_idle.is_enabled)
 		goto out;
 
+	/* Update auto hibern8 timer value if supported */
+	if (ufshcd_is_auto_hibern8_supported(hba)) {
+		ufshcd_auto_hibern8_update(hba, ufshcd_us_to_ahit(
+			value ? hba->hibern8_on_idle.delay_ms * 1000 : 0));
+		goto update;
+	}
+
 	if (value) {
 		/*
 		 * As clock gating work would wait for the hibern8 enter work
@@ -2924,6 +2978,7 @@ static ssize_t ufshcd_hibern8_on_idle_enable_store(struct device *dev,
 		spin_unlock_irqrestore(hba->host->host_lock, flags);
 	}
 
+update:
 	hba->hibern8_on_idle.is_enabled = value;
 out:
 	return count;
@@ -2944,6 +2999,7 @@ static void ufshcd_init_hibern8(struct ufs_hba *hba)
 		/* Set the default auto-hiberate idle timer value to 1 ms */
 		hba->ahit = FIELD_PREP(UFSHCI_AHIBERN8_TIMER_MASK, 1) |
 			    FIELD_PREP(UFSHCI_AHIBERN8_SCALE_MASK, 3);
+		h8->delay_ms = 1;
 		h8->state = AUTO_HIBERN8;
 		/*
 		 * Disable SW hibern8 enter on idle in case
@@ -2956,25 +3012,25 @@ static void ufshcd_init_hibern8(struct ufs_hba *hba)
 				  ufshcd_hibern8_enter_work);
 		INIT_WORK(&hba->hibern8_on_idle.exit_work,
 			  ufshcd_hibern8_exit_work);
-		h8->is_enabled = true;
-
-		h8->delay_attr.show = ufshcd_hibern8_on_idle_delay_show;
-		h8->delay_attr.store = ufshcd_hibern8_on_idle_delay_store;
-		sysfs_attr_init(&h8->delay_attr.attr);
-		h8->delay_attr.attr.name = "hibern8_on_idle_delay_ms";
-		h8->delay_attr.attr.mode = 0644;
-		if (device_create_file(hba->dev, &h8->delay_attr))
-			dev_err(hba->dev, "Failed to create sysfs for hibern8_on_idle_delay\n");
-
-		h8->enable_attr.show = ufshcd_hibern8_on_idle_enable_show;
-		h8->enable_attr.store = ufshcd_hibern8_on_idle_enable_store;
-		sysfs_attr_init(&h8->enable_attr.attr);
-		h8->enable_attr.attr.name = "hibern8_on_idle_enable";
-		h8->enable_attr.attr.mode = 0644;
-		if (device_create_file(hba->dev, &h8->enable_attr))
-			dev_err(hba->dev, "Failed to create sysfs for hibern8_on_idle_enable\n");
-
 	}
+
+	h8->is_enabled = true;
+
+	h8->delay_attr.show = ufshcd_hibern8_on_idle_delay_show;
+	h8->delay_attr.store = ufshcd_hibern8_on_idle_delay_store;
+	sysfs_attr_init(&h8->delay_attr.attr);
+	h8->delay_attr.attr.name = "hibern8_on_idle_delay_ms";
+	h8->delay_attr.attr.mode = 0644;
+	if (device_create_file(hba->dev, &h8->delay_attr))
+		dev_err(hba->dev, "Failed to create sysfs for hibern8_on_idle_delay\n");
+
+	h8->enable_attr.show = ufshcd_hibern8_on_idle_enable_show;
+	h8->enable_attr.store = ufshcd_hibern8_on_idle_enable_store;
+	sysfs_attr_init(&h8->enable_attr.attr);
+	h8->enable_attr.attr.name = "hibern8_on_idle_enable";
+	h8->enable_attr.attr.mode = 0644;
+	if (device_create_file(hba->dev, &h8->enable_attr))
+		dev_err(hba->dev, "Failed to create sysfs for hibern8_on_idle_enable\n");
 }
 
 static void ufshcd_exit_hibern8_on_idle(struct ufs_hba *hba)

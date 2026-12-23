@@ -1276,6 +1276,8 @@ extern int ufshcd_dme_get_attr(struct ufs_hba *hba, u32 attr_sel,
 extern int ufshcd_config_pwr_mode(struct ufs_hba *hba,
 			struct ufs_pa_layer_attr *desired_pwr_mode);
 extern int ufshcd_scale_clks(struct ufs_hba *hba, bool scale_up);
+extern void ufshcd_auto_hibern8_update(struct ufs_hba *hba, u32 ahit);
+extern u32 ufshcd_us_to_ahit(unsigned int timer);
 
 /* UIC command interfaces for DME primitives */
 #define DME_LOCAL	0
