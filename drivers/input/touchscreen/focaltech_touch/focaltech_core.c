@@ -1401,7 +1401,12 @@ static int fb_notifier_callback(struct notifier_block *self,
 				//fts_ts_suspend(&fts_data->client->dev);
 				fts_suspend_running = true;
 				FTS_INFO("receives EARLY_BLANK:POWERDOWN from crtx(%d), run suspend", id);
-				queue_work(fts_data->tp_suspend_resume_wk,&fts_data->touch_suspend_work);
+				/* Do not suspend the controller on a display blank: the
+				 * tap that would unblank the panel is the event this
+				 * would make undeliverable.  The x2 keeps its IRQ live
+				 * across a blank for the same reason.
+				 */
+				//queue_work(fts_data->tp_suspend_resume_wk,&fts_data->touch_suspend_work);
 			} else{
 				FTS_INFO("receives EARLY_BLANK:POWERDOWN from crtx(%d), don't run suspend", id);
 			}

@@ -36,6 +36,8 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 
+#include "internal.h"
+
 #define RAMOOPS_KERNMSG_HDR "===="
 #define MIN_MEM_SIZE 4096UL
 
@@ -408,15 +410,27 @@ static int notrace ramoops_pstore_write(struct pstore_record *record)
 		return -EINVAL;
 	}
 
+	pr_info("ramoops_pstore_write: type %d reason %d size %zu part %u\n",
+		record->type, record->reason, record->size, record->part);
+
 	if (record->type != PSTORE_TYPE_DMESG)
 		return -EINVAL;
 
 	/*
 	 * Out of the various dmesg dump types, ramoops is currently designed
 	 * to only store crash logs, rather than storing general kernel logs.
+	 *
+	 * Z01R bringup: also take the shutdown dumps.  kernel_restart(),
+	 * kernel_halt() and kernel_power_off() already call kmsg_dump() with
+	 * these reasons, so accepting them here means every reboot leaves a
+	 * full kernel log behind -- which is the only way to see a boot whose
+	 * pstore console has stopped accepting writes.
 	 */
 	if (record->reason != KMSG_DUMP_OOPS &&
-	    record->reason != KMSG_DUMP_PANIC)
+	    record->reason != KMSG_DUMP_PANIC &&
+	    record->reason != KMSG_DUMP_RESTART &&
+	    record->reason != KMSG_DUMP_HALT &&
+	    record->reason != KMSG_DUMP_POWEROFF)
 		return -EINVAL;
 
 	/* Skip Oopes when configured to do so. */
@@ -723,6 +737,60 @@ static int ramoops_parse_dt(struct platform_device *pdev,
 	return 0;
 }
 
+static struct ramoops_context *ramoops_raw_cxt;
+
+/*
+ * Write straight into a ramoops zone, bypassing printk and logbuf_lock, and
+ * never spinning on the zone's own lock either.  The watchdog calls this from
+ * a timer when printk may already be wedged, so a held lock has to come back
+ * as -EBUSY rather than as a second wedge.
+ *
+ * RAMOOPS_RAW_CONSOLE is the live console record; RAMOOPS_RAW_DMESG is the
+ * first oops record, which has a lock of its own and survives the console zone
+ * being stuck.
+ */
+int ramoops_write_raw(int zone, const char *buf, size_t len)
+{
+	struct persistent_ram_zone *prz;
+
+	if (!ramoops_raw_cxt)
+		return -ENODEV;
+
+	if (zone == RAMOOPS_RAW_DMESG)
+		prz = ramoops_raw_cxt->dprzs ? ramoops_raw_cxt->dprzs[0] : NULL;
+	else
+		prz = ramoops_raw_cxt->cprz;
+
+	if (!prz)
+		return -ENODEV;
+
+	return persistent_ram_write_trylock(prz, buf, len);
+}
+
+void ramoops_raw_state(unsigned int *size, unsigned int *start)
+{
+	persistent_ram_ring_state(ramoops_raw_cxt ? ramoops_raw_cxt->cprz : NULL,
+				  size, start);
+}
+
+int ramoops_raw_lock_held(int zone)
+{
+	struct persistent_ram_zone *prz;
+
+	if (!ramoops_raw_cxt)
+		return -ENODEV;
+
+	if (zone == RAMOOPS_RAW_DMESG)
+		prz = ramoops_raw_cxt->dprzs ? ramoops_raw_cxt->dprzs[0] : NULL;
+	else
+		prz = ramoops_raw_cxt->cprz;
+
+	if (!prz)
+		return -ENODEV;
+
+	return raw_spin_is_locked(&prz->buffer_lock);
+}
+
 static int ramoops_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -841,6 +909,13 @@ static int ramoops_probe(struct platform_device *pdev)
 	 */
 	if (cxt->pstore.flags & PSTORE_FLAGS_DMESG) {
 		cxt->pstore.bufsize = cxt->dprzs[0]->buffer_size;
+		/*
+		 * pstore_dump() stops once it has written kmsg_bytes, which
+		 * defaults to 10 KB -- far less than a boot log.  Let it fill
+		 * one record instead, so a shutdown dump captures the whole
+		 * ring buffer rather than its first few pages.
+		 */
+		pstore_set_kmsg_bytes(cxt->pstore.bufsize);
 		cxt->pstore.buf = kzalloc(cxt->pstore.bufsize, GFP_KERNEL);
 		if (!cxt->pstore.buf) {
 			pr_err("cannot allocate pstore crash dump buffer\n");
@@ -870,6 +945,8 @@ static int ramoops_probe(struct platform_device *pdev)
 	pr_info("attached 0x%lx@0x%llx, ecc: %d/%d\n",
 		cxt->size, (unsigned long long)cxt->phys_addr,
 		cxt->ecc_info.ecc_size, cxt->ecc_info.block_size);
+
+	ramoops_raw_cxt = cxt;
 
 	return 0;
 

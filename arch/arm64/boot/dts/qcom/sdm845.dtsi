@@ -545,12 +545,17 @@
 			reg = <0 0x86200000 0 0x2d00000>;
 		};
 
-		qseecom_mem: qseecom_region {
+		/*
+		 * The 4.9 Z01R qseecom carveout, no-map: the kernel never maps
+		 * the pool, so the TZ accesses the shared buffer directly and
+		 * the ION CMA heap allocates from it through dma_alloc_wc
+		 * (uncached coherent pool), as the OnePlus sdm845 4.19 kernel
+		 * does (commits 533873fd0 and 44fc85d57).
+		 */
+		qseecom_mem: qseecom_region@0x8ab00000 {
 			compatible = "shared-dma-pool";
-			alloc-ranges = <0 0x00000000 0 0xffffffff>;
-			reusable;
-			alignment = <0 0x400000>;
-			size = <0 0x1400000>;
+			no-map;
+			reg = <0 0x8ab00000 0 0x1400000>;
 		};
 
 		pil_camera_mem: camera_region@0x8bf00000 {
@@ -683,7 +688,13 @@
 			compatible = "ramoops";
 			reg = <0 0x97f00000 0 0x00400000>;
 			record-size = <0x40000>; /*256x1024*/
-			console-size = <0x40000>;
+			/*
+			 * 1 MB, so a whole bringup boot fits before the ring
+			 * wraps.  dump_mem_sz is what is left over, 0xC0000,
+			 * which is exactly three 0x40000 oops records, so the
+			 * four zones fill the region with nothing to spare.
+			 */
+			console-size = <0x100000>;
 			ftrace-size = <0x40000>;
 			pmsg-size = <0x200000>;
 			ecc-size = <0x10>;
@@ -1579,6 +1590,7 @@
 		qcom,sysmon-id = <0>;
 		qcom,minidump-id = <3>;
 		qcom,ssctl-instance-id = <0x12>;
+		qcom,smem-id = <421>;
 		qcom,override-acc;
 		qcom,signal-aop;
 		qcom,qdsp6v65-1-0;
@@ -1871,14 +1883,23 @@
 		qcom,proc-img-to-load = "cdsp";
 	};
 
+	/*
+	 * Both fastrpc nodes are disabled: fastrpc_mem_probe() assigns the ADSP
+	 * region to the ADSP VMID and the hypervisor refuses it with
+	 * -EADDRNOTAVAIL, which leaves sscrpcd in a 25 ms retry loop and is the
+	 * last thing running before the SoC stops at ~13.8 s.  Disabling the
+	 * nodes keeps both probes from running at all.
+	 */
 	qcom,msm-adsprpc-mem {
 		compatible = "qcom,msm-adsprpc-mem-region";
 		memory-region = <&adsp_mem>;
+		status = "disabled";
 	};
 
 	qcom,msm_fastrpc {
 		compatible = "qcom,msm-fastrpc-compute";
 		qcom,rpc-latency-us = <611>;
+		status = "disabled";
 
 		qcom,msm_fastrpc_compute_cb1 {
 			compatible = "qcom,msm-fastrpc-compute-cb";
@@ -2670,6 +2691,7 @@
 		compatible = "qcom,qseecom";
 		reg = <0x86d00000 0x2200000>;
 		reg-names = "secapp-region";
+		memory-region = <&qseecom_mem>;
 		qcom,hlos-num-ce-hw-instances = <1>;
 		qcom,hlos-ce-hw-instance = <0>;
 		qcom,qsee-ce-hw-instance = <0>;

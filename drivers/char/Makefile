@@ -69,6 +69,7 @@ obj-$(CONFIG_ADI)		+= adi.o
 obj-$(CONFIG_DIAG_CHAR)		+= diag/
 obj-$(CONFIG_OKL4_PIPE)		+= okl4_pipe.o
 CFLAGS_okl4_pipe.o			+= -Werror
+CFLAGS_okl4_pipe.o			+= -Wno-misleading-indentation
 obj-$(CONFIG_VSERVICES_SERIAL)		+= vservices_serial.o
 CFLAGS_vservices_serial.o	+= -Werror
 obj-$(CONFIG_VSERVICES_SERIAL_CLIENT)	+= vs_serial_client.o

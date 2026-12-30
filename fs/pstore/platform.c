@@ -388,6 +388,9 @@ static void pstore_dump(struct kmsg_dumper *dumper,
 
 	why = get_reason_str(reason);
 
+	pr_info("pstore_dump: reason %d (%s), kmsg_bytes %lu, big_oops_buf_sz %zu\n",
+		reason, why, kmsg_bytes, big_oops_buf_sz);
+
 	if (down_trylock(&psinfo->buf_lock)) {
 		/* Failed to acquire lock: give up if we cannot wait. */
 		if (pstore_cannot_wait(reason)) {
@@ -400,6 +403,8 @@ static void pstore_dump(struct kmsg_dumper *dumper,
 			return;
 		}
 	}
+
+	pr_info("pstore_dump: got buf_lock\n");
 
 	oopscount++;
 	while (total < kmsg_bytes) {
@@ -432,8 +437,11 @@ static void pstore_dump(struct kmsg_dumper *dumper,
 
 		/* Write dump contents. */
 		if (!kmsg_dump_get_buffer(dumper, true, dst + header_size,
-					  dst_size, &dump_size))
+					  dst_size, &dump_size)) {
+			pr_info("pstore_dump: part %u get_buffer returned nothing\n",
+				part);
 			break;
+		}
 
 		if (big_oops_buf) {
 			zipped_len = pstore_compress(dst, psinfo->buf,
@@ -452,6 +460,8 @@ static void pstore_dump(struct kmsg_dumper *dumper,
 		}
 
 		ret = psinfo->write(&record);
+		pr_info("pstore_dump: part %u reason %d size %zu compressed %d write ret %d\n",
+			part, reason, record.size, record.compressed, ret);
 		if (ret == 0 && reason == KMSG_DUMP_OOPS && pstore_is_mounted())
 			pstore_new_entry = 1;
 

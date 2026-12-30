@@ -1855,6 +1855,9 @@ static int sde_kms_postinit(struct msm_kms *kms)
 	}
 
 	dev = sde_kms->dev;
+
+	pr_info("sde_kms_postinit: start\n");
+
 	priv = dev->dev_private;
 
 	/*

@@ -385,6 +385,11 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 	gmu_core_regwrite(device, A6XX_GPU_GMU_CX_GMU_PWR_COL_CP_RESP,
 			gmu->log_wptr_retention);
 
+	gmu_core_regwrite(device, A6XX_GMU_CX_GMU_WFI_CONFIG, 0);
+	/* Write 1 first to make sure the GMU is reset */
+	gmu_core_regwrite(device, A6XX_GMU_CM3_SYSRESET, 1);
+	/* Make sure putting in reset doesn't happen after clearing */
+	wmb();
 	/* Bring GMU out of reset */
 	gmu_core_regwrite(device, A6XX_GMU_CM3_SYSRESET, 0);
 	/* Make sure the request completes before continuing */
@@ -594,11 +599,12 @@ static int a6xx_gmu_oob_set(struct kgsl_device *device,
 	struct adreno_device *adreno_dev = ADRENO_DEVICE(device);
 	struct gmu_device *gmu = KGSL_GMU_DEVICE(device);
 	int ret = 0;
-	int set, check;
+	int set, check, clear;
 
 	if (!adreno_is_a630(adreno_dev) && !adreno_is_a615_family(adreno_dev)) {
 		set = BIT(30 - req * 2);
 		check = BIT(31 - req);
+		clear = BIT(31 - req * 2);
 
 		if (req >= 6) {
 			dev_err(&gmu->pdev->dev,
@@ -608,6 +614,7 @@ static int a6xx_gmu_oob_set(struct kgsl_device *device,
 	} else {
 		set = BIT(req + 16);
 		check = BIT(req + 24);
+		clear = BIT(req + 24);
 	}
 
 	gmu_core_regwrite(device, A6XX_GMU_HOST2GMU_INTR_SET, set);
@@ -623,6 +630,8 @@ static int a6xx_gmu_oob_set(struct kgsl_device *device,
 	}
 
 	gmu_core_regwrite(device, A6XX_GMU_GMU2HOST_INTR_CLR, check);
+
+	set_bit(fls(clear) - 1, &gmu->oob_state_bitmask);
 
 	trace_kgsl_gmu_oob_set(set);
 	return ret;
@@ -650,7 +659,8 @@ static inline void a6xx_gmu_oob_clear(struct kgsl_device *device,
 	} else
 		clear = BIT(req + 24);
 
-	gmu_core_regwrite(device, A6XX_GMU_HOST2GMU_INTR_SET, clear);
+	if (test_and_clear_bit(fls(clear) - 1, &gmu->oob_state_bitmask))
+		gmu_core_regwrite(device, A6XX_GMU_HOST2GMU_INTR_SET, clear);
 	trace_kgsl_gmu_oob_clear(clear);
 }
 
@@ -1775,5 +1785,5 @@ struct gmu_dev_ops adreno_a6xx_gmudev = {
 	.wait_for_active_transition = a6xx_gmu_wait_for_active_transition,
 	.read_ao_counter = a6xx_gmu_read_ao_counter,
 	.gmu2host_intr_mask = HFI_IRQ_MASK,
-	.gmu_ao_intr_mask = GMU_AO_INT_MASK,
+	.gmu_ao_intr_mask = GMU_AO_INT_MASK & ~GMU_INT_FENCE_ERR,
 };

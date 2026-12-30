@@ -14,6 +14,7 @@
 #include <linux/thermal.h>
 
 #include "kgsl_device.h"
+#include "kgsl_gmu.h"
 #include "kgsl_pwrscale.h"
 #include "kgsl_trace.h"
 #include "kgsl_trace_power.h"
@@ -2948,6 +2949,7 @@ _slumber(struct kgsl_device *device)
 		if (gmu_core_isenabled(device)) {
 			 /* Reset the GMU if we failed to boot the GMU */
 			gmu_core_suspend(device);
+			KGSL_GMU_DEVICE(device)->unrecovered = true;
 			kgsl_pwrctrl_set_state(device, KGSL_STATE_SLUMBER);
 		}
 		break;

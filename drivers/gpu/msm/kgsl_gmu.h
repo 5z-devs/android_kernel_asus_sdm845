@@ -172,6 +172,8 @@ struct kgsl_mailbox {
  * @fault_count: GMU fault count
  * @mailbox: Messages to AOP for ACD enable/disable go through this
  * @log_wptr_retention: Store the log wptr offset on slumber
+ * @oob_state_bitmask: Bitmask of OOB requests that have been set
+ * @unrecovered: Indicates whether GMU recovery failed or not
  */
 struct gmu_device {
 	struct {
@@ -210,6 +212,8 @@ struct gmu_device {
 	unsigned long kmem_bitmap;
 	const struct gmu_vma_entry *vma;
 	unsigned int log_wptr_retention;
+	unsigned long oob_state_bitmask;
+	bool unrecovered;
 };
 
 struct gmu_memdesc *gmu_get_memdesc(struct gmu_device *gmu,

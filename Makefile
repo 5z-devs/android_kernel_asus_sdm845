@@ -773,6 +773,10 @@ KBUILD_CFLAGS += -Wno-format-invalid-specifier
 KBUILD_CFLAGS += -Wno-gnu
 KBUILD_CFLAGS += -Wno-duplicate-decl-specifier
 KBUILD_CFLAGS += -Wno-asm-operand-widths
+KBUILD_CFLAGS += -Wno-pointer-bool-conversion
+KBUILD_CFLAGS += -Wno-misleading-indentation
+KBUILD_CFLAGS += -Wno-self-assign
+KBUILD_CFLAGS += -Wno-gnu-variable-sized-type-not-at-end
 
 # Quiet clang warning: comparison of unsigned expression < 0 is always false
 KBUILD_CFLAGS += -Wno-tautological-compare

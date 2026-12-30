@@ -67,12 +67,8 @@ static int sharedmem_mmap(struct uio_info *info, struct vm_area_struct *vma)
 
 /* Setup the shared ram permissions.
  * This function currently supports the mpss and nav clients only.
- *
- * Unused until the QMI port returns; see the call site in
- * msm_sharedmem_probe().
  */
-static int __maybe_unused setup_shared_ram_perms(u32 client_id,
-				   phys_addr_t addr, u32 size,
+static int setup_shared_ram_perms(u32 client_id, phys_addr_t addr, u32 size,
 				   bool vm_nav_path)
 {
 	int ret = -EINVAL;
@@ -121,6 +117,7 @@ static int msm_sharedmem_probe(struct platform_device *pdev)
 	phys_addr_t shared_mem_pyhsical = 0;
 	bool is_addr_dynamic = false;
 	bool guard_memory = false;
+	bool vm_nav_path = false;
 
 	/* Get the addresses from platform-data */
 	if (!pdev->dev.of_node) {
@@ -182,19 +179,15 @@ static int msm_sharedmem_probe(struct platform_device *pdev)
 	}
 
 	/*
-	 * Deliberately not calling setup_shared_ram_perms() here.
-	 *
-	 * The assign has no consumer in this tree.  4.9 paired it with
-	 * sharedmem_qmi_add_entry(), and 4.19 dropped the whole QMI path:
-	 * sharedmem_qmi.c/.h and remote_filesystem_access_v01.* are absent,
-	 * and the Poco F1 port has none of them either.  All the call does
-	 * now is an SMC into VMID_MSS_MSA, which hangs the boot, and
-	 * msm_sharedmem_probe() discarded its return value anyway, so the UIO
-	 * device is created either way.
-	 *
-	 * This is a skip, not an oversight: the call comes back with the QMI
-	 * port, together with the qcom,vm-nav-path read that fed it.
+	 * If this dtsi property is set, then the shared memory region
+	 * will be given access to vm-nav-path also.
 	 */
+	vm_nav_path = of_property_read_bool(pdev->dev.of_node,
+				"qcom,vm-nav-path");
+
+	/* Set up the permissions for the shared ram that was allocated. */
+	setup_shared_ram_perms(client_id, shared_mem_pyhsical,
+					shared_mem_size, vm_nav_path);
 	/* Setup device */
 	info->mmap = sharedmem_mmap; /* Custom mmap function. */
 	info->name = clnt_res->name;

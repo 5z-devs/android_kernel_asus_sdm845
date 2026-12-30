@@ -85,24 +85,32 @@ void sde_irq_preinstall(struct msm_kms *kms)
 {
 	struct sde_kms *sde_kms = to_sde_kms(kms);
 
+	pr_info("sde_irq_preinstall: start\n");
 	if (!sde_kms->dev || !sde_kms->dev->dev) {
 		pr_err("invalid device handles\n");
 		return;
 	}
 
 	sde_core_irq_preinstall(sde_kms);
+	pr_info("sde_irq_preinstall: core preinstall done\n");
 
 	sde_kms->irq_num = platform_get_irq(
 				to_platform_device(sde_kms->dev->dev),
 				0);
+	pr_info("sde_irq_preinstall: irq_num=%d irq_enabled=%d\n",
+			sde_kms->irq_num, sde_kms->irq_enabled);
 	if (sde_kms->irq_num < 0) {
 		SDE_ERROR("invalid irq number %d\n", sde_kms->irq_num);
 		return;
 	}
 
 	/* disable irq until power event enables it */
-	if (!sde_kms->irq_enabled)
+	if (!sde_kms->irq_enabled) {
+		pr_info("sde_irq_preinstall: set IRQ_NOAUTOEN irq=%d\n",
+				sde_kms->irq_num);
 		irq_set_status_flags(sde_kms->irq_num, IRQ_NOAUTOEN);
+	}
+	pr_info("sde_irq_preinstall: done\n");
 }
 
 int sde_irq_postinstall(struct msm_kms *kms)
@@ -110,12 +118,15 @@ int sde_irq_postinstall(struct msm_kms *kms)
 	struct sde_kms *sde_kms = to_sde_kms(kms);
 	int rc;
 
+	pr_info("sde_irq_postinstall: start\n");
+
 	if (!kms) {
 		SDE_ERROR("invalid parameters\n");
 		return -EINVAL;
 	}
 
 	rc = sde_core_irq_postinstall(sde_kms);
+	pr_info("sde_irq_postinstall: done rc=%d\n", rc);
 
 	return rc;
 }

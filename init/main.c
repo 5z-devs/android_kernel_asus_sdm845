@@ -66,7 +66,14 @@
 #include <linux/device.h>
 #include <linux/kthread.h>
 #include <linux/sched.h>
+#include <linux/sched/debug.h>
 #include <linux/sched/init.h>
+#include <linux/timekeeping.h>
+#include <linux/blkdev.h>
+#include <linux/genhd.h>
+#include <linux/buffer_head.h>
+#include <linux/reboot.h>
+#include <linux/io.h>
 #include <linux/signal.h>
 #include <linux/idr.h>
 #include <linux/kgdb.h>
@@ -93,6 +100,7 @@
 #include <linux/rodata_test.h>
 #include <linux/jump_label.h>
 #include <linux/mem_encrypt.h>
+#include <linux/pstore_ram.h>
 
 #include <asm/io.h>
 #include <asm/setup.h>
@@ -990,7 +998,7 @@ trace_initcall_start_cb(void *data, initcall_t fn)
 {
 	ktime_t *calltime = (ktime_t *)data;
 
-	printk(KERN_DEBUG "calling  %pF @ %i\n", fn, task_pid_nr(current));
+	pr_info("calling  %pF @ %i\n", fn, task_pid_nr(current));
 	*calltime = ktime_get();
 }
 
@@ -1004,7 +1012,7 @@ trace_initcall_finish_cb(void *data, initcall_t fn, int ret)
 	rettime = ktime_get();
 	delta = ktime_sub(rettime, *calltime);
 	duration = (unsigned long long) ktime_to_ns(delta) >> 10;
-	printk(KERN_DEBUG "initcall %pF returned %d after %lld usecs\n",
+	pr_info("initcall %pF returned %d after %lld usecs\n",
 		 fn, ret, duration);
 }
 
@@ -1344,3 +1352,315 @@ static noinline void __init kernel_init_freeable(void)
 	integrity_load_keys();
 	load_default_modules();
 }
+
+/*
+ * Z01R bringup: the console log stops dead at 12.388 s with no panic and no
+ * hung-task report, so either the kernel is still scheduling and only the
+ * console is stuck, or the whole machine is gone.  A heartbeat thread tells
+ * those apart, and a periodic dump that steals the console lock gets stacks
+ * out even when a frozen task is holding it.
+ */
+#define Z01R_HB_PERIOD_MS	2000
+#define Z01R_HB_DUMP_SECS	15
+
+/*
+ * trigger_all_cpu_backtrace() is a no-op on arm64 in this tree -- the arch
+ * does not define arch_trigger_cpumask_backtrace, so the header falls through
+ * to "return false".  Send the IPIs ourselves instead, with one
+ * call_single_data per target CPU so a CPU that never answers leaves only its
+ * own csd locked: the next dump skips it instead of spinning in csd_lock() on
+ * the caller's shared csd_data (which is what smp_call_function_single() with
+ * wait = 0 uses).
+ */
+static cpumask_t z01r_hb_seen;
+static cpumask_t z01r_hb_silent;
+static bool z01r_hb_dump_stop;
+static call_single_data_t z01r_hb_csd[NR_CPUS];
+
+static void z01r_hb_dump_one(void *info)
+{
+	int cpu = smp_processor_id();
+
+	cpumask_set_cpu(cpu, &z01r_hb_seen);
+	pr_info("z01r-hb: cpu%d preempt %08x irqs %d\n", cpu,
+		preempt_count(), irqs_disabled());
+	dump_stack();
+}
+
+static bool z01r_hb_dump(void)
+{
+	cpumask_t silent;
+	unsigned int cpu;
+
+	cpumask_clear(&z01r_hb_seen);
+	smp_mb();
+
+	pr_info("z01r-hb: dump begin %lld\n", ktime_get_boottime_seconds());
+
+	bust_spinlocks(1);
+
+	for_each_online_cpu(cpu) {
+		call_single_data_t *csd = &z01r_hb_csd[cpu];
+
+		if (cpu == smp_processor_id())
+			continue;
+		/*
+		 * CSD_FLAG_LOCK (0x01 in kernel/smp.c) stays set until the
+		 * target runs the call; a locked csd means that CPU never
+		 * answered an earlier dump.
+		 */
+		if (READ_ONCE(csd->flags) & 0x01)
+			continue;
+		smp_call_function_single_async(cpu, csd);
+	}
+
+	cpumask_set_cpu(smp_processor_id(), &z01r_hb_seen);
+	pr_info("z01r-hb: cpu%d\n", smp_processor_id());
+	dump_stack();
+
+	show_state_filter(TASK_UNINTERRUPTIBLE);
+
+	bust_spinlocks(0);
+
+	/* Give the IPIs a moment to land, then name the ones that did not. */
+	msleep(500);
+
+	cpumask_andnot(&silent, cpu_online_mask, &z01r_hb_seen);
+	cpumask_copy(&z01r_hb_silent, &silent);
+	pr_emerg("z01r-hb: silent cpus %*pbl\n", cpumask_pr_args(&silent));
+
+	return !cpumask_empty(&silent);
+}
+
+/*
+ * The beat also goes straight into a ramoops zone, bypassing printk and the
+ * logbuf lock entirely.  The console zone and pmsg both stop at the same
+ * instant on this device, so a beat that only exists in printk cannot tell a
+ * wedged printk apart from a dead SoC; this one can.  Console zone first
+ * because that is the record that survives a reset; the oops record is only
+ * rewritten by a kmsg_dump, so a raw write there is lost.
+ */
+static void z01r_hb_raw(time64_t now)
+{
+	char buf[64];
+	int n = snprintf(buf, sizeof(buf), "z01r-hb-raw %lld jiffies %lu\n",
+			 now, jiffies);
+
+	if (n <= 0)
+		return;
+
+	n = min_t(int, n, sizeof(buf) - 1);
+	if (ramoops_write_raw(RAMOOPS_RAW_CONSOLE, buf, n) != -EBUSY)
+		return;
+
+	ramoops_write_raw(RAMOOPS_RAW_DMESG, "console-locked ", 15);
+	ramoops_write_raw(RAMOOPS_RAW_DMESG, buf, n);
+}
+
+static int z01r_hb_thread(void *unused)
+{
+	unsigned long last_dump;
+	time64_t now;
+
+	now = ktime_get_boottime_seconds();
+	last_dump = now - Z01R_HB_DUMP_SECS;
+
+	while (!kthread_should_stop()) {
+		now = ktime_get_boottime_seconds();
+		z01r_hb_raw(now);
+		/*
+		 * Repeat the silent set on every beat once it is known: the
+		 * console zone is a 256 KB ring and scm_diag is chatty, so a
+		 * single line printed once can be pushed out before anyone
+		 * reads it.
+		 */
+		if (z01r_hb_dump_stop)
+			pr_emerg("z01r-hb %lld silent %*pbl\n", now,
+				 cpumask_pr_args(&z01r_hb_silent));
+		else
+			pr_info("z01r-hb %lld\n", now);
+
+		if (now - last_dump >= Z01R_HB_DUMP_SECS &&
+		    !z01r_hb_dump_stop) {
+			last_dump = now;
+			if (z01r_hb_dump())
+				z01r_hb_dump_stop = true;
+		}
+
+		msleep(Z01R_HB_PERIOD_MS);
+	}
+
+	return 0;
+}
+
+static int __init z01r_hb_init(void)
+{
+	struct task_struct *t;
+	unsigned int cpu;
+
+	for_each_possible_cpu(cpu) {
+		z01r_hb_csd[cpu].func = z01r_hb_dump_one;
+		z01r_hb_csd[cpu].info = NULL;
+	}
+
+	t = kthread_run(z01r_hb_thread, NULL, "z01r-hb");
+	if (IS_ERR(t))
+		return PTR_ERR(t);
+
+	return 0;
+}
+late_initcall(z01r_hb_init);
+
+/*
+ * Z01R bringup: Marc cannot see the display, so a panic has to land in a
+ * recovery with adb instead of waiting for someone to catch it.  Two stages:
+ * the panic path drops a marker somewhere that survives a warm reset, and the
+ * next boot turns that marker into boot-recovery in the misc partition.
+ *
+ * The marker lives in IMEM at 0x146bfe00, which is inside the 4 KB
+ * qcom,msm-imem window and clear of every sub-node the DT declares (the
+ * highest, pil@94c, ends at 0xa14).  IMEM is SRAM that survives a reset --
+ * that is why restart_reason lives there -- and it is not part of the ramoops
+ * region, which the 1 MB console zone now fills completely.
+ */
+#define Z01R_PANIC_MARKER_PHYS	0x146bfe00UL
+#define Z01R_PANIC_MARKER_SIZE	0x10UL
+#define Z01R_PANIC_MAGIC	0x5a303152	/* "Z01R" */
+
+struct z01r_bootloader_message {
+	char command[32];
+	char status[32];
+	char recovery[768];
+	char stage[32];
+	char reserved[1184];
+};
+
+static void __iomem *z01r_panic_marker;
+
+static int z01r_panic_notifier(struct notifier_block *nb,
+			       unsigned long event, void *ptr)
+{
+	if (!z01r_panic_marker)
+		return NOTIFY_DONE;
+
+	writel(Z01R_PANIC_MAGIC, z01r_panic_marker);
+	writel((u32)ktime_get_boottime_seconds(), z01r_panic_marker + 4);
+	wmb();
+
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block z01r_panic_nb = {
+	.notifier_call = z01r_panic_notifier,
+};
+
+static int __init z01r_panic_marker_init(void)
+{
+	z01r_panic_marker = ioremap(Z01R_PANIC_MARKER_PHYS,
+				    Z01R_PANIC_MARKER_SIZE);
+	if (!z01r_panic_marker) {
+		pr_err("z01r-panic: cannot map the marker\n");
+		return -ENOMEM;
+	}
+
+	atomic_notifier_chain_register(&panic_notifier_list, &z01r_panic_nb);
+
+	return 0;
+}
+device_initcall(z01r_panic_marker_init);
+
+static int z01r_misc_match(struct device *dev, void *data)
+{
+	struct block_device **out = data;
+	struct disk_part_iter piter;
+	struct hd_struct *part;
+	struct gendisk *disk;
+
+	if (!dev->type || strcmp(dev->type->name, "disk"))
+		return 0;
+
+	disk = dev_to_disk(dev);
+	disk_part_iter_init(&piter, disk, 0);
+	while ((part = disk_part_iter_next(&piter))) {
+		if (part->info &&
+		    !strcmp((char *)part->info->volname, "misc")) {
+			*out = blkdev_get_by_dev(part_devt(part),
+					FMODE_READ | FMODE_WRITE, NULL);
+			break;
+		}
+	}
+	disk_part_iter_exit(&piter);
+
+	return *out ? 1 : 0;
+}
+
+static int z01r_misc_write_recovery(void)
+{
+	struct z01r_bootloader_message msg;
+	struct block_device *bdev = NULL;
+	struct buffer_head *bh;
+	int ret;
+
+	class_for_each_device(&block_class, NULL, &bdev, z01r_misc_match);
+	if (IS_ERR_OR_NULL(bdev))
+		return -ENODEV;
+
+	bh = __bread(bdev, 0, 4096);
+	if (!bh) {
+		ret = -EIO;
+		goto out;
+	}
+
+	memset(&msg, 0, sizeof(msg));
+	strlcpy(msg.command, "boot-recovery", sizeof(msg.command));
+	memcpy(bh->b_data, &msg, sizeof(msg));
+	mark_buffer_dirty(bh);
+	sync_dirty_buffer(bh);
+	brelse(bh);
+	ret = 0;
+
+out:
+	blkdev_put(bdev, FMODE_READ | FMODE_WRITE);
+	return ret;
+}
+
+static int z01r_recovery_tries;
+
+static void z01r_recovery_work(struct work_struct *work)
+{
+	if (!z01r_misc_write_recovery()) {
+		pr_emerg("z01r-panic: previous boot panicked, rebooting to recovery\n");
+		msleep(1000);
+		kernel_restart(NULL);
+		return;
+	}
+
+	if (++z01r_recovery_tries < 40)
+		schedule_delayed_work(to_delayed_work(work),
+				      msecs_to_jiffies(250));
+	else
+		pr_err("z01r-panic: no misc partition, cannot reboot to recovery\n");
+}
+
+static DECLARE_DELAYED_WORK(z01r_recovery_dw, z01r_recovery_work);
+
+static int __init z01r_recovery_check(void)
+{
+	if (!z01r_panic_marker)
+		return 0;
+
+	if (readl(z01r_panic_marker) != Z01R_PANIC_MAGIC)
+		return 0;
+
+	pr_emerg("z01r-panic: marker from a previous boot at %u s\n",
+		 readl(z01r_panic_marker + 4));
+
+	/* Clear it first, so a failure below cannot loop forever. */
+	writel(0, z01r_panic_marker);
+	wmb();
+
+	schedule_delayed_work(&z01r_recovery_dw, 0);
+
+	return 0;
+}
+late_initcall_sync(z01r_recovery_check);

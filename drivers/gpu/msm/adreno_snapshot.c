@@ -296,6 +296,13 @@ static void snapshot_rb_ibs(struct kgsl_device *device,
 	int parse_ibs = 0, ib_parse_start;
 
 	/*
+	 * The rptr register reads garbage when the GPU is off or faulted, so
+	 * clamp it to the ringbuffer before walking back from it.
+	 */
+	if (rptr >= KGSL_RB_DWORDS)
+		rptr = rb->wptr;
+
+	/*
 	 * Figure out the window of ringbuffer data to dump.  First we need to
 	 * find where the last processed IB ws submitted.  Start walking back
 	 * from the rptr

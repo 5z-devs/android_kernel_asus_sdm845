@@ -177,8 +177,17 @@ unsigned int adreno_get_rptr(struct adreno_ringbuffer *rb)
 		 * when it switches back.  It is exactly where the CP stopped, and it
 		 * stays short of wptr when commands were left to be fetched the next
 		 * time the ringbuffer is current.
+		 *
+		 * CP_RB_RPTR is a GPU register: it is only readable while the
+		 * GX domain is powered and the device mutex is held (the
+		 * dispatcher retires commands without it).  When the GMU has
+		 * power collapsed the GPU between frames the read is dropped
+		 * by the AHB fence and returns garbage, so use the saved
+		 * pointer from the preemption record instead.
 		 */
-		if (rb == adreno_dev->cur_rb && kgsl_state_is_awake(device))
+		if (rb == adreno_dev->cur_rb && kgsl_state_is_awake(device) &&
+				mutex_is_locked(&device->mutex) &&
+				gmu_core_dev_gx_is_on(device))
 			adreno_readreg(adreno_dev, ADRENO_REG_CP_RB_RPTR,
 					&rptr);
 		else

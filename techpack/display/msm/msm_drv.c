@@ -935,6 +935,7 @@ static int msm_drm_init(struct device *dev, struct drm_driver *drv)
 	}
 
 	ret = drm_vblank_init(ddev, priv->num_crtcs);
+	pr_info("msm_drm: vblank init ret=%d\n", ret);
 	if (ret < 0) {
 		dev_err(dev, "failed to initialize vblank\n");
 		goto fail;
@@ -942,26 +943,37 @@ static int msm_drm_init(struct device *dev, struct drm_driver *drv)
 
 	drm_for_each_crtc(crtc, ddev)
 		drm_crtc_vblank_reset(crtc);
+	pr_info("msm_drm: vblank reset done\n");
 
 	if (kms) {
-		pm_runtime_get_sync(dev);
+		pr_info("msm_drm: irq install start irq=%d\n",
+				platform_get_irq(pdev, 0));
+		pr_info("msm_drm: runtime get rc=%d\n",
+				pm_runtime_get_sync(dev));
 		ret = drm_irq_install(ddev, platform_get_irq(pdev, 0));
+		pr_info("msm_drm: irq install ret=%d\n", ret);
 		pm_runtime_put_sync(dev);
+		pr_info("msm_drm: runtime put done\n");
 		if (ret < 0) {
 			dev_err(dev, "failed to install IRQ handler\n");
 			goto fail;
 		}
 	}
 
+	pr_info("msm_drm: drm_dev_register start\n");
 	ret = drm_dev_register(ddev, 0);
+	pr_info("msm_drm: drm_dev_register ret=%d\n", ret);
 	if (ret)
 		goto fail;
 	priv->registered = true;
 
 	drm_mode_config_reset(ddev);
+	pr_info("msm_drm: mode_config_reset done\n");
 
 	if (kms && kms->funcs && kms->funcs->cont_splash_config) {
+		pr_info("msm_drm: cont_splash start\n");
 		ret = kms->funcs->cont_splash_config(kms);
+		pr_info("msm_drm: cont_splash ret=%d\n", ret);
 		if (ret) {
 			dev_err(dev, "kms cont_splash config failed.\n");
 			goto fail;
@@ -969,11 +981,16 @@ static int msm_drm_init(struct device *dev, struct drm_driver *drv)
 	}
 
 #ifdef CONFIG_DRM_FBDEV_EMULATION
-	if (fbdev)
+	if (fbdev) {
+		pr_info("msm_drm: fbdev init start\n");
 		priv->fbdev = msm_fbdev_init(ddev);
+		pr_info("msm_drm: fbdev init done\n");
+	}
 #endif
 
+	pr_info("msm_drm: sde_dbg_debugfs_register start\n");
 	ret = sde_dbg_debugfs_register(dev);
+	pr_info("msm_drm: sde_dbg_debugfs_register ret=%d\n", ret);
 	if (ret) {
 		dev_err(dev, "failed to reg sde dbg debugfs: %d\n", ret);
 		goto fail;
@@ -981,7 +998,9 @@ static int msm_drm_init(struct device *dev, struct drm_driver *drv)
 
 	/* perform subdriver post initialization */
 	if (kms && kms->funcs && kms->funcs->postinit) {
+		pr_info("msm_drm: postinit start\n");
 		ret = kms->funcs->postinit(kms);
+		pr_info("msm_drm: postinit ret=%d\n", ret);
 		if (ret) {
 			pr_err("kms post init failed: %d\n", ret);
 			goto fail;
@@ -989,6 +1008,7 @@ static int msm_drm_init(struct device *dev, struct drm_driver *drv)
 	}
 
 	drm_kms_helper_poll_init(ddev);
+	pr_info("msm_drm: init complete\n");
 
 	return 0;
 
@@ -1235,6 +1255,7 @@ static irqreturn_t msm_irq(int irq, void *arg)
 	struct msm_drm_private *priv = dev->dev_private;
 	struct msm_kms *kms = priv->kms;
 	BUG_ON(!kms);
+	pr_info_once("msm_drm: msm_irq fired irq=%d\n", irq);
 	return kms->funcs->irq(kms);
 }
 

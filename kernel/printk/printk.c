@@ -407,6 +407,21 @@ DEFINE_RAW_SPINLOCK(logbuf_lock);
 		printk_safe_exit_irqrestore(flags);	\
 	} while (0)
 
+/*
+ * Report whether printk is wedged, for a caller that cannot ask through
+ * printk itself.  logbuf_lock held means every printk on every CPU is
+ * blocked behind it; console_locked means the console semaphore is taken.
+ */
+bool printk_logbuf_locked(void)
+{
+	return raw_spin_is_locked(&logbuf_lock);
+}
+
+int printk_console_locked(void)
+{
+	return console_locked;
+}
+
 #ifdef CONFIG_PRINTK
 DECLARE_WAIT_QUEUE_HEAD(log_wait);
 /* the next printk record to read by syslog(READ) or /proc/kmsg */

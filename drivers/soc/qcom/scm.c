@@ -30,6 +30,18 @@
 #define SCM_INTERRUPTED		1
 #define SCM_V2_EBUSY		-12
 
+/*
+ * The SMC answers SCM_INTERRUPTED when the secure world was interrupted and
+ * wants the call repeated.  The vendor code retries that without a bound, and
+ * the retry runs with scm_lock held, so a secure world that keeps answering
+ * SCM_INTERRUPTED wedges every other SCM caller on every other CPU with
+ * nothing in the log between "got scm_lock" and "smc ret".  Bound it, and keep
+ * the count so scm_diag can print it.  A single counter is enough because
+ * every caller of these loops holds scm_lock.
+ */
+#define SCM_MAX_RETRIES		1000
+static unsigned int scm_last_retries;
+
 static DEFINE_MUTEX(scm_lock);
 
 /*
@@ -133,7 +145,11 @@ static int __scm_call_armv8_64(u64 x0, u64 x1, u64 x2, u64 x3, u64 x4, u64 x5,
 			  "r" (r5), "r" (r6)
 			: "x7", "x8", "x9", "x10", "x11", "x12", "x13",
 			  "x14", "x15", "x16", "x17");
-	} while (r0 == SCM_INTERRUPTED);
+	} while (r0 == SCM_INTERRUPTED && ++scm_last_retries < SCM_MAX_RETRIES);
+
+	if (r0 == SCM_INTERRUPTED)
+		pr_err("scm_diag: fn=%#llx INTERRUPTED gave up after %u\n",
+		       (unsigned long long)x0, scm_last_retries);
 
 	if (ret1)
 		*ret1 = r1;
@@ -183,7 +199,11 @@ static int __scm_call_armv8_32(u32 w0, u32 w1, u32 w2, u32 w3, u32 w4, u32 w5,
 			: "x7", "x8", "x9", "x10", "x11", "x12", "x13",
 			"x14", "x15", "x16", "x17");
 
-	} while (r0 == SCM_INTERRUPTED);
+	} while (r0 == SCM_INTERRUPTED && ++scm_last_retries < SCM_MAX_RETRIES);
+
+	if (r0 == SCM_INTERRUPTED)
+		pr_err("scm_diag: fn=%#llx INTERRUPTED gave up after %u\n",
+		       (unsigned long long)w0, scm_last_retries);
 
 	if (ret1)
 		*ret1 = r1;
@@ -233,7 +253,11 @@ static int __scm_call_armv8_32(u32 w0, u32 w1, u32 w2, u32 w3, u32 w4, u32 w5,
 			: "r" (r0), "r" (r1), "r" (r2), "r" (r3), "r" (r4),
 			 "r" (r5), "r" (r6));
 
-	} while (r0 == SCM_INTERRUPTED);
+	} while (r0 == SCM_INTERRUPTED && ++scm_last_retries < SCM_MAX_RETRIES);
+
+	if (r0 == SCM_INTERRUPTED)
+		pr_err("scm_diag: fn=%#llx INTERRUPTED gave up after %u\n",
+		       (unsigned long long)w0, scm_last_retries);
 
 	if (ret1)
 		*ret1 = r1;
@@ -436,15 +460,20 @@ static int __scm_call2(u32 fn_id, struct scm_desc *desc, bool retry)
 	if (unlikely(!is_scm_armv8()))
 		return -ENODEV;
 
+	pr_info("scm_diag: fn=%#x arglen=%d enter\n", fn_id, arglen);
 	ret = allocate_extra_arg_buffer(desc, GFP_NOIO);
+	pr_info("scm_diag: fn=%#x alloc ret=%d\n", fn_id, ret);
 	if (ret)
 		return ret;
 
 	x0 = fn_id | scm_version_mask;
+	scm_last_retries = 0;
 
 	trace_scm_call_start(x0, desc);
 	do {
+		pr_info("scm_diag: fn=%#x waiting scm_lock\n", fn_id);
 		mutex_lock(&scm_lock);
+		pr_info("scm_diag: fn=%#x got scm_lock\n", fn_id);
 
 		if (SCM_SVC_ID(fn_id) == SCM_SVC_LMH)
 			mutex_lock(&scm_lmh_lock);
@@ -466,6 +495,8 @@ static int __scm_call2(u32 fn_id, struct scm_desc *desc, bool retry)
 						  &desc->ret[2]);
 		scm_hang_disarm();
 
+		pr_info("scm_diag: fn=%#x smc ret=%d ret0=%#llx retries=%u\n", fn_id,
+			ret, (unsigned long long)desc->ret[0], scm_last_retries);
 		if (SCM_SVC_ID(fn_id) == SCM_SVC_LMH)
 			mutex_unlock(&scm_lmh_lock);
 
@@ -606,7 +637,11 @@ u32 scm_get_version(void)
 			: "=r" (r0), "=r" (r1)
 			: "r" (r0), "r" (r1)
 			: R2_STR, R3_STR);
-	} while (r0 == SCM_INTERRUPTED);
+	} while (r0 == SCM_INTERRUPTED && ++scm_last_retries < SCM_MAX_RETRIES);
+
+	if (r0 == SCM_INTERRUPTED)
+		pr_err("scm_diag: version INTERRUPTED gave up after %u\n",
+		       scm_last_retries);
 
 	version = r1;
 	mutex_unlock(&scm_lock);

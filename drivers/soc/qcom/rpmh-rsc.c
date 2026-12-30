@@ -266,6 +266,14 @@ static irqreturn_t tcs_tx_done(int irq, void *p)
 	const struct tcs_request *req;
 	struct tcs_cmd *cmd;
 
+	{
+		static atomic_t z01r_n = ATOMIC_INIT(0);
+		int z01r_c = atomic_inc_return(&z01r_n);
+
+		if (z01r_c <= 8 || !(z01r_c & 0xff))
+			pr_info("z01r-rpmh-irq: irq=%d n=%d\n", irq, z01r_c);
+	}
+
 	irq_status = read_tcs_reg(drv, RSC_DRV_IRQ_STATUS, 0, 0);
 
 	for_each_set_bit(i, &irq_status, BITS_PER_LONG) {
@@ -743,6 +751,18 @@ void rpmh_rsc_debug(struct rsc_drv *drv, struct completion *compl)
 	 * has happened.
 	 * Crash and report.
 	 */
+	{
+		struct irq_data *z01r_d = irq_get_irq_data(drv->irq);
+
+		if (z01r_d)
+			pr_warn("z01r-rpmh-irq: irq=%d disabled=%d masked=%d inprogress=%d\n",
+				drv->irq, irqd_irq_disabled(z01r_d),
+				irqd_irq_masked(z01r_d),
+				irqd_irq_inprogress(z01r_d));
+		pr_warn("z01r-rpmh-irq: RSC_DRV_IRQ_ENABLE=%#x active_mask=%#x\n",
+			read_tcs_reg(drv, RSC_DRV_IRQ_ENABLE, 0, 0),
+			drv->tcs[ACTIVE_TCS].mask);
+	}
 	BUG_ON(busy);
 }
 
@@ -890,6 +910,9 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
 			       drv->name, drv);
 	if (ret)
 		return ret;
+
+	pr_info("z01r-rpmh-irq: id=%d irq=%d trigger=%u\n",
+		drv->id, irq, irq_get_trigger_type(irq));
 
 	/* Enable the active TCS to send requests immediately */
 	write_tcs_reg(drv, RSC_DRV_IRQ_ENABLE, 0, drv->tcs[ACTIVE_TCS].mask);

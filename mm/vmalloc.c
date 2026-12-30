@@ -2079,6 +2079,9 @@ static struct vm_struct *__get_vm_area_node(unsigned long size,
 	struct vmap_area *va;
 	struct vm_struct *area;
 
+	if (in_interrupt())
+		pr_err("z01r-vmalloc: in_interrupt caller=%pS preempt=%08x irqs=%d\n",
+		       caller, preempt_count(), irqs_disabled());
 	BUG_ON(in_interrupt());
 	size = PAGE_ALIGN(size);
 	if (unlikely(!size))

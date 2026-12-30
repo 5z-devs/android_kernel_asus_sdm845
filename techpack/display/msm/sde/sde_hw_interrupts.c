@@ -768,9 +768,16 @@ static int sde_hw_intr_clear_irqs(struct sde_hw_intr *intr)
 	if (!intr)
 		return -EINVAL;
 
-	for (i = 0; i < intr->sde_irq_size; i++)
+	pr_info("sde_hw_intr_clear_irqs: size=%u base=0x%lx blk_off=0x%x\n",
+			intr->sde_irq_size,
+			(unsigned long)intr->hw.base_off,
+			intr->hw.blk_off);
+	for (i = 0; i < intr->sde_irq_size; i++) {
+		pr_info("sde_hw_intr_clear_irqs: i=%d clr_off=0x%x\n",
+				i, intr->sde_irq_tbl[i].clr_off);
 		SDE_REG_WRITE(&intr->hw, intr->sde_irq_tbl[i].clr_off,
 				0xffffffff);
+	}
 
 	/* ensure register writes go through */
 	wmb();

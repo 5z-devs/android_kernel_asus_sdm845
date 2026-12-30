@@ -11,6 +11,9 @@
 #include <linux/kernel.h>
 #include <linux/slab.h>
 #include <linux/module.h>
+#include <linux/hrtimer.h>
+#include <linux/mount.h>
+#include <linux/namei.h>
 #include <linux/fs.h>
 #include <linux/platform_device.h>
 #include <linux/debugfs.h>
@@ -3691,11 +3694,85 @@ int __qseecom_process_reentrancy(struct qseecom_command_scm_resp *resp,
 	}
 }
 
+/*
+ * z01r diag: a 1 ms marker for 30 ms after the third TA call returns, and a
+ * file gate that makes the third call fail before the SMC.  Both are bring-up
+ * scaffolding for the Z01R silent reset and are not meant to stay.
+ */
+static struct hrtimer z01r_ms_timer;
+static atomic_t z01r_ms_left = ATOMIC_INIT(0);
+static unsigned int z01r_ms_n;
+
+static enum hrtimer_restart z01r_ms_fn(struct hrtimer *t)
+{
+	if (atomic_dec_and_test(&z01r_ms_left))
+		return HRTIMER_NORESTART;
+
+	pr_info("z01r-ms %u jiffies %lu\n", ++z01r_ms_n, jiffies);
+	hrtimer_forward_now(t, ms_to_ktime(1));
+
+	return HRTIMER_RESTART;
+}
+
+static void z01r_ms_start(void)
+{
+	hrtimer_init(&z01r_ms_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	z01r_ms_timer.function = z01r_ms_fn;
+	z01r_ms_n = 0;
+	atomic_set(&z01r_ms_left, 30);
+	hrtimer_start(&z01r_ms_timer, ms_to_ktime(1), HRTIMER_MODE_REL);
+}
+
+static bool z01r_metadata_mounted(void)
+{
+	struct path path;
+	bool ok;
+
+	if (kern_path("/metadata", LOOKUP_FOLLOW, &path))
+		return false;
+
+	ok = (path.dentry == path.mnt->mnt_root);
+	path_put(&path);
+
+	return ok;
+}
+
+static bool z01r_file_exists(const char *name)
+{
+	struct path path;
+	bool ok = false;
+
+	if (!kern_path(name, LOOKUP_FOLLOW, &path)) {
+		ok = true;
+		path_put(&path);
+	}
+
+	return ok;
+}
+
+static bool z01r_fail_call(unsigned int n)
+{
+	if (!z01r_metadata_mounted())
+		return false;
+
+	if (z01r_file_exists("/metadata/z01r-fail-ta"))
+		return true;
+	if (n == 0 && z01r_file_exists("/metadata/z01r-fail-ta0"))
+		return true;
+	if (n == 1 && z01r_file_exists("/metadata/z01r-fail-ta1"))
+		return true;
+	if (n == 2 && z01r_file_exists("/metadata/z01r-fail-ta3"))
+		return true;
+
+	return false;
+}
+
 static int __qseecom_send_cmd(struct qseecom_dev_handle *data,
 			struct qseecom_send_cmd_req *req,
 			bool is_phys_adr)
 {
 	int ret = 0;
+	int z01r_smc_ret = 0;
 	u32 reqd_len_sb_in = 0;
 	struct qseecom_client_send_data_ireq send_data_req = {0};
 	struct qseecom_client_send_data_64bit_ireq send_data_req_64bit = {0};
@@ -3731,6 +3808,100 @@ static int __qseecom_send_cmd(struct qseecom_dev_handle *data,
 		pr_err("app %d (%s) unload is pending\n",
 			data->client.app_id, data->client.app_name);
 		return -ENOENT;
+	}
+
+	/* z01r diag: dump the payload of every TA call the kernel hands TZ */
+	{
+		static unsigned int z01r_in_n;
+		u8 z01r_buf[128];
+		size_t z01r_len;
+		int z01r_rc = -1;
+
+		if (z01r_in_n++ < 16 && req->cmd_req_len) {
+			z01r_len = min_t(size_t, req->cmd_req_len,
+					 sizeof(z01r_buf));
+			if (is_phys_adr) {
+				/*
+				 * The buffer can live in the qseecom carveout,
+				 * which is no-map and so has no linear-map
+				 * alias: phys_to_virt() on it faults.  Map it
+				 * just for the dump.
+				 */
+				void *z01r_p = ioremap_cache(
+					(phys_addr_t)req->cmd_req_buf,
+					z01r_len);
+
+				if (z01r_p) {
+					memcpy(z01r_buf, z01r_p, z01r_len);
+					iounmap(z01r_p);
+					z01r_rc = 0;
+				}
+			} else {
+				z01r_rc = copy_from_user(z01r_buf,
+						(void __user *)req->cmd_req_buf,
+						z01r_len);
+			}
+			pr_info("z01r-ta-in: n=%u app=%s id=%d req_len=%u resp_len=%u rc=%d\n",
+				z01r_in_n - 1, (char *)data->client.app_name,
+				data->client.app_id, req->cmd_req_len,
+				req->resp_len, z01r_rc);
+			if (!z01r_rc)
+				print_hex_dump(KERN_INFO, "z01r-ta-in: ",
+					DUMP_PREFIX_OFFSET, 16, 1,
+					z01r_buf, z01r_len, true);
+		}
+	}
+
+	/* z01r diag: where the request and response buffers actually live */
+	{
+		static unsigned int z01r_buf_n;
+
+		if (z01r_buf_n++ < 8) {
+			phys_addr_t z01r_sb_pa = data->client.sb_phys;
+			phys_addr_t z01r_sb_end =
+				z01r_sb_pa + data->client.sb_length;
+			phys_addr_t z01r_req_pa, z01r_rsp_pa;
+			phys_addr_t z01r_rsp_end;
+			u64 z01r_req_off, z01r_rsp_off;
+			bool z01r_req_in, z01r_rsp_in;
+
+			if (is_phys_adr) {
+				z01r_req_pa = (phys_addr_t)req->cmd_req_buf;
+				z01r_rsp_pa = (phys_addr_t)req->resp_buf;
+			} else {
+				z01r_req_pa = __qseecom_uvirt_to_kphys(data,
+						(uintptr_t)req->cmd_req_buf);
+				z01r_rsp_pa = __qseecom_uvirt_to_kphys(data,
+						(uintptr_t)req->resp_buf);
+			}
+			z01r_req_off = z01r_req_pa - z01r_sb_pa;
+			z01r_rsp_off = z01r_rsp_pa - z01r_sb_pa;
+			z01r_rsp_end = z01r_rsp_pa + req->resp_len;
+			z01r_req_in = (z01r_req_pa >= z01r_sb_pa) &&
+				(z01r_req_pa + req->cmd_req_len <=
+				 z01r_sb_end);
+			z01r_rsp_in = (z01r_rsp_pa >= z01r_sb_pa) &&
+				(z01r_rsp_end <= z01r_sb_end);
+
+			pr_info("z01r-ta-buf: app=%s phys_adr=%d sb virt=%pK phys=%pa len=%zu user_base=%lx\n",
+				(char *)data->client.app_name, is_phys_adr,
+				data->client.sb_virt, &z01r_sb_pa,
+				data->client.sb_length,
+				data->client.user_virt_sb_base);
+			pr_info("z01r-ta-buf: req virt=%pK phys=%pa off=%llu len=%u in_sb=%d\n",
+				req->cmd_req_buf, &z01r_req_pa, z01r_req_off,
+				req->cmd_req_len, z01r_req_in);
+			pr_info("z01r-ta-buf: rsp virt=%pK phys=%pa off=%llu len=%u in_sb=%d end=%pa sb_end=%pa\n",
+				req->resp_buf, &z01r_rsp_pa, z01r_rsp_off,
+				req->resp_len, z01r_rsp_in, &z01r_rsp_end,
+				&z01r_sb_end);
+			pr_info("z01r-ta-buf: rsp_in_first_3M=%d req_in_first_3M=%d\n",
+				(z01r_rsp_pa < z01r_sb_pa + 0x300000) &&
+				(z01r_rsp_end > z01r_sb_pa),
+				(z01r_req_pa < z01r_sb_pa + 0x300000) &&
+				(z01r_req_pa + req->cmd_req_len >
+				 z01r_sb_pa));
+		}
 	}
 
 	if (qseecom.qsee_version < QSEE_VERSION_40) {
@@ -3814,9 +3985,33 @@ static int __qseecom_send_cmd(struct qseecom_dev_handle *data,
 
 	__qseecom_reentrancy_check_if_this_app_blocked(ptr_app);
 
+	{
+		static unsigned int z01r_call_n;
+
+		if (z01r_fail_call(z01r_call_n)) {
+			pr_info("z01r-fail-ta: refusing call %u\n",
+				z01r_call_n);
+			ret = -EIO;
+			goto exit;
+		}
+		z01r_call_n++;
+	}
+
 	ret = qseecom_scm_call(SCM_SVC_TZSCHEDULER, 1,
 				cmd_buf, cmd_len,
 				&resp, sizeof(resp));
+
+	z01r_smc_ret = ret;
+	{
+		static unsigned int z01r_rsp_n;
+
+		if (z01r_rsp_n++ == 2) {
+			pr_info("z01r-rsp: smc returned ret=%d\n", ret);
+			z01r_ms_start();
+		}
+	}
+
+
 	if (ret) {
 		pr_err("scm_call() failed with err: %d (app_id = %d)\n",
 					ret, data->client.app_id);
@@ -3851,6 +4046,62 @@ static int __qseecom_send_cmd(struct qseecom_dev_handle *data,
 		if (ret) {
 			pr_err("cache operation failed %d\n", ret);
 			goto exit;
+		}
+	}
+
+	/* z01r diag: dump the TA response buffer after the cache invalidate */
+	{
+		static unsigned int z01r_out_n;
+		u8 z01r_rbuf[64];
+		u8 z01r_sbuf[64];
+		phys_addr_t z01r_rpa;
+		size_t z01r_rlen;
+		unsigned long z01r_flags = 0;
+
+		if (z01r_out_n++ < 16) {
+			if (is_phys_adr)
+				z01r_rpa = (phys_addr_t)req->resp_buf;
+			else
+				z01r_rpa = __qseecom_uvirt_to_kphys(data,
+						(uintptr_t)req->resp_buf);
+			z01r_rlen = min_t(size_t, req->resp_len,
+					  sizeof(z01r_rbuf));
+			if (data->client.sb_virt &&
+			    z01r_rpa >= data->client.sb_phys &&
+			    z01r_rpa + z01r_rlen <= data->client.sb_phys +
+						      data->client.sb_length)
+				memcpy(z01r_rbuf,
+				       data->client.sb_virt +
+				       (z01r_rpa - data->client.sb_phys),
+				       z01r_rlen);
+			else
+				memset(z01r_rbuf, 0, z01r_rlen);
+			if (data->client.sb_virt)
+				memcpy(z01r_sbuf, data->client.sb_virt,
+				       sizeof(z01r_sbuf));
+			else
+				memset(z01r_sbuf, 0, sizeof(z01r_sbuf));
+			if (data->client.dmabuf)
+				dma_buf_get_flags(data->client.dmabuf,
+						  &z01r_flags);
+			pr_info("z01r-ta-out: n=%u ret=%d len=%u resp.result=%d cached=%d\n",
+				z01r_out_n - 1, z01r_smc_ret, z01r_rlen,
+				resp.result,
+				!!(z01r_flags & ION_FLAG_CACHED));
+			print_hex_dump(KERN_INFO, "z01r-ta-out: ",
+				       DUMP_PREFIX_OFFSET, 16, 1,
+				       z01r_rbuf, z01r_rlen, true);
+			pr_info("z01r-ta-out: sb0:\n");
+			print_hex_dump(KERN_INFO, "z01r-ta-out: ",
+				       DUMP_PREFIX_OFFSET, 16, 1,
+				       z01r_sbuf, sizeof(z01r_sbuf), true);
+			if (data->sglistinfo_ptr) {
+				pr_info("z01r-ta-out: sglist paddr=%pa\n",
+					&data->sglistinfo_shm.paddr);
+				print_hex_dump(KERN_INFO, "z01r-ta-out: ",
+					DUMP_PREFIX_OFFSET, 16, 1,
+					data->sglistinfo_ptr, 64, true);
+			}
 		}
 	}
 exit:
@@ -4750,6 +5001,7 @@ static int __qseecom_load_fw(struct qseecom_dev_handle *data, char *appname,
 		return -EINVAL;
 	}
 	*app_id = 0;
+	pr_info("z01r-ta-load: enter app=%s\n", appname);
 	if (__qseecom_get_fw_size(appname, &fw_size, &app_arch))
 		return -EIO;
 	data->client.app_arch = app_arch;
@@ -4780,6 +5032,9 @@ static int __qseecom_load_fw(struct qseecom_dev_handle *data, char *appname,
 	ret = __qseecom_alloc_coherent_buf(fw_size, &img_data, &pa);
 	if (ret)
 		return ret;
+
+	pr_info("z01r-ta-load: app=%s pa=%llx size=%u\n", appname,
+		(unsigned long long)pa, fw_size);
 
 	ret = __qseecom_get_fw_data(appname, img_data, fw_size, &load_req);
 	if (ret) {
@@ -4889,6 +5144,7 @@ static int qseecom_load_commonlib_image(struct qseecom_dev_handle *data,
 		pr_err("cmnlib_name is NULL\n");
 		return -EINVAL;
 	}
+	pr_info("z01r-ta-load: enter cmnlib=%s\n", cmnlib_name);
 	if (strlen(cmnlib_name) >= MAX_APP_NAME_SIZE) {
 		pr_err("The cmnlib_name (%s) with length %zu is not valid\n",
 			cmnlib_name, strlen(cmnlib_name));

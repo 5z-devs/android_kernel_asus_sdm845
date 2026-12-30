@@ -246,6 +246,10 @@ unsigned int *adreno_ringbuffer_allocspace(struct adreno_ringbuffer *rb,
 	unsigned int rptr = adreno_get_rptr(rb);
 	unsigned int ret;
 
+	/* Refuse to hand out a pointer from a corrupted ringbuffer state */
+	if (rptr >= KGSL_RB_DWORDS || rb->_wptr >= KGSL_RB_DWORDS)
+		return ERR_PTR(-EINVAL);
+
 	if (rptr <= rb->_wptr) {
 		unsigned int *cmds;
 
@@ -517,6 +521,10 @@ adreno_ringbuffer_addcmds(struct adreno_ringbuffer *rb,
 	/* On fault return error so that we don't keep submitting */
 	if (adreno_gpu_fault(adreno_dev) != 0)
 		return -EPROTO;
+
+	/* A single submission can never be larger than the ringbuffer */
+	if (sizedwords > KGSL_RB_DWORDS)
+		return -EINVAL;
 
 	rb->timestamp++;
 

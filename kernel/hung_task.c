@@ -80,6 +80,20 @@ static int __init hung_task_panic_setup(char *str)
 }
 __setup("hung_task_panic=", hung_task_panic_setup);
 
+/*
+ * Z01R bringup: this kernel has no boot parameter for the timeout, only the
+ * sysctl, and a frozen boot never gets to userspace to set it.
+ */
+static int __init hung_task_timeout_setup(char *str)
+{
+	int rc = kstrtoul(str, 0, &sysctl_hung_task_timeout_secs);
+
+	if (rc)
+		return rc;
+	return 1;
+}
+__setup("hung_task_timeout_secs=", hung_task_timeout_setup);
+
 static int
 hung_task_panic(struct notifier_block *this, unsigned long event, void *ptr)
 {

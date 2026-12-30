@@ -1489,7 +1489,13 @@ exit:
 		biastimer_cancel();
 		cpu->bias = 0;
 	}
-	local_irq_enable();
+	/*
+	 * Do not re-enable interrupts here.  4.9's cpuidle_idle_call() asked
+	 * the idle function to do it, but 4.19's cpuidle_enter_state() calls
+	 * rcu_idle_exit() right after this returns and only then enables
+	 * interrupts, so doing it here runs interrupts inside the RCU
+	 * extended quiescent state.
+	 */
 	return idx;
 }
 

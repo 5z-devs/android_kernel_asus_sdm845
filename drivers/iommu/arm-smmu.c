@@ -3195,9 +3195,14 @@ static int arm_smmu_assign_table(struct arm_smmu_domain *smmu_domain)
 		return ret;
 
 	list_for_each_entry(pte_info, &smmu_domain->pte_info_list, entry) {
-		ret = hyp_assign_phys(virt_to_phys(pte_info->virt_addr),
-				      PAGE_SIZE, &source_vmid, 1,
+		phys_addr_t phys = virt_to_phys(pte_info->virt_addr);
+
+		ret = hyp_assign_phys(phys, PAGE_SIZE, &source_vmid, 1,
 				      dest_vmids, dest_perms, 2);
+		pr_info("smmu_pt_diag: assign phys %llx size %lx src %d dst %d,%d perms %x,%x ret %d\n",
+			(unsigned long long)phys, (unsigned long)PAGE_SIZE,
+			source_vmid, dest_vmids[0], dest_vmids[1],
+			dest_perms[0], dest_perms[1], ret);
 		if (WARN_ON(ret))
 			break;
 	}
@@ -3222,9 +3227,14 @@ static void arm_smmu_unassign_table(struct arm_smmu_domain *smmu_domain)
 		return;
 
 	list_for_each_entry(pte_info, &smmu_domain->unassign_list, entry) {
-		ret = hyp_assign_phys(virt_to_phys(pte_info->virt_addr),
-				      PAGE_SIZE, source_vmlist, 2,
+		phys_addr_t phys = virt_to_phys(pte_info->virt_addr);
+
+		ret = hyp_assign_phys(phys, PAGE_SIZE, source_vmlist, 2,
 				      &dest_vmids, &dest_perms, 1);
+		pr_info("smmu_pt_diag: unassign phys %llx size %lx src %d,%d dst %d perms %x ret %d\n",
+			(unsigned long long)phys, (unsigned long)pte_info->size,
+			source_vmlist[0], source_vmlist[1], dest_vmids,
+			dest_perms, ret);
 		if (WARN_ON(ret))
 			break;
 		free_pages_exact(pte_info->virt_addr, pte_info->size);
@@ -3257,6 +3267,8 @@ static void arm_smmu_unprepare_pgtable(void *cookie, void *addr, size_t size)
 
 	pte_info->virt_addr = addr;
 	pte_info->size = size;
+	pr_info("smmu_pt_diag: unprepare phys %llx size %lx\n",
+		(unsigned long long)virt_to_phys(addr), (unsigned long)size);
 	list_add_tail(&pte_info->entry, &smmu_domain->unassign_list);
 }
 
@@ -3278,6 +3290,8 @@ static int arm_smmu_prepare_pgtable(void *addr, void *cookie)
 	if (!pte_info)
 		return -ENOMEM;
 	pte_info->virt_addr = addr;
+	pr_info("smmu_pt_diag: prepare phys %llx\n",
+		(unsigned long long)virt_to_phys(addr));
 	list_add_tail(&pte_info->entry, &smmu_domain->pte_info_list);
 	return 0;
 }
@@ -3990,6 +4004,7 @@ static int arm_smmu_add_device(struct device *dev)
 	struct device_link *link;
 	int i, ret;
 
+	pr_info("arm_smmu_diag: add_device %s\n", dev_name(dev));
 	if (using_legacy_binding) {
 		ret = arm_smmu_register_legacy_master(dev, &smmu);
 
@@ -4027,6 +4042,7 @@ cont:
 	ret = arm_smmu_power_on(smmu->pwr);
 	if (ret)
 		goto out_free;
+	pr_info("arm_smmu_diag: powered %s\n", dev_name(dev));
 
 	ret = -EINVAL;
 	for (i = 0; i < fwspec->num_ids; i++) {

@@ -352,6 +352,55 @@ int notrace persistent_ram_write(struct persistent_ram_zone *prz,
 	return count;
 }
 
+/*
+ * Ring position of a zone, readable without taking its lock.  struct
+ * persistent_ram_buffer is private to this file, so the accessor lives here.
+ */
+void notrace persistent_ram_ring_state(struct persistent_ram_zone *prz,
+				       unsigned int *size, unsigned int *start)
+{
+	if (!prz || !prz->buffer) {
+		*size = 0;
+		*start = 0;
+		return;
+	}
+
+	*size = buffer_size(prz);
+	*start = buffer_start(prz);
+}
+
+/*
+ * Like persistent_ram_write(), but never spins: if the zone's buffer_lock is
+ * already held the write is refused with -EBUSY instead of waiting.  A caller
+ * that runs when the machine may already be wedged cannot afford to block on
+ * the very lock it is trying to diagnose.
+ *
+ * The lock is taken here and PRZ_FLAG_NO_LOCK is set for the duration so that
+ * buffer_start_add() and buffer_size_add() do not take it a second time.  That
+ * is safe because no other writer can be inside those helpers while we hold
+ * the lock; the flag is restored afterwards so a zone that was created with it
+ * (the per-CPU ftrace case) keeps its behaviour.
+ */
+int notrace persistent_ram_write_trylock(struct persistent_ram_zone *prz,
+	const void *s, unsigned int count)
+{
+	unsigned long flags;
+	u32 saved;
+	int ret;
+
+	if (!raw_spin_trylock_irqsave(&prz->buffer_lock, flags))
+		return -EBUSY;
+
+	saved = prz->flags;
+	prz->flags |= PRZ_FLAG_NO_LOCK;
+	ret = persistent_ram_write(prz, s, count);
+	prz->flags = saved;
+
+	raw_spin_unlock_irqrestore(&prz->buffer_lock, flags);
+
+	return ret;
+}
+
 int notrace persistent_ram_write_user(struct persistent_ram_zone *prz,
 	const void __user *s, unsigned int count)
 {

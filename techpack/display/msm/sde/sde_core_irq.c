@@ -451,16 +451,22 @@ void sde_core_irq_preinstall(struct sde_kms *sde_kms)
 		return;
 	}
 
+	pr_info("sde_core_irq_preinstall: start\n");
 	rc = pm_runtime_get_sync(sde_kms->dev->dev);
+	pr_info("sde_core_irq_preinstall: runtime get rc=%d\n", rc);
 	if (rc < 0) {
 		SDE_ERROR("failed to enable power resource %d\n", rc);
 		SDE_EVT32(rc, SDE_EVTLOG_ERROR);
 		return;
 	}
 
+	pr_info("sde_core_irq_preinstall: clear start\n");
 	sde_clear_all_irqs(sde_kms);
+	pr_info("sde_core_irq_preinstall: clear done\n");
 	sde_disable_all_irqs(sde_kms);
+	pr_info("sde_core_irq_preinstall: disable done\n");
 	pm_runtime_put_sync(sde_kms->dev->dev);
+	pr_info("sde_core_irq_preinstall: runtime put done\n");
 
 	spin_lock_init(&sde_kms->irq_obj.cb_lock);
 
@@ -472,6 +478,8 @@ void sde_core_irq_preinstall(struct sde_kms *sde_kms)
 			sizeof(atomic_t), GFP_KERNEL);
 	sde_kms->irq_obj.irq_counts = kcalloc(sde_kms->irq_obj.total_irqs,
 			sizeof(atomic_t), GFP_KERNEL);
+	pr_info("sde_core_irq_preinstall: total_irqs=%d\n",
+			sde_kms->irq_obj.total_irqs);
 	if (!sde_kms->irq_obj.irq_cb_tbl || !sde_kms->irq_obj.enable_counts
 			|| !sde_kms->irq_obj.irq_counts)
 		return;
@@ -484,6 +492,7 @@ void sde_core_irq_preinstall(struct sde_kms *sde_kms)
 		if (sde_kms->irq_obj.irq_counts)
 			atomic_set(&sde_kms->irq_obj.irq_counts[i], 0);
 	}
+	pr_info("sde_core_irq_preinstall: done\n");
 }
 
 int sde_core_irq_postinstall(struct sde_kms *sde_kms)

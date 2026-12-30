@@ -4989,6 +4989,8 @@ static int fastrpc_cb_probe(struct device *dev)
 	u32 sharedcb_count = 0, j = 0;
 	uint32_t dma_addr_pool[2] = {0, 0};
 
+	pr_info("adsprpc_diag: cb probe %s\n", dev_name(dev));
+
 	VERIFY(err, NULL != (name = of_get_property(dev->of_node,
 					 "label", NULL)));
 	if (err)
@@ -5257,6 +5259,8 @@ static int fastrpc_probe(struct platform_device *pdev)
 	uint32_t secure_domains;
 	int session = -1, cid = -1;
 
+	pr_info("adsprpc_diag: probe %s\n", dev_name(dev));
+
 	if (of_device_is_compatible(dev->of_node,
 					"qcom,msm-fastrpc-compute")) {
 		init_secure_vmid_list(dev, "qcom,adsp-remoteheap-vmid",
@@ -5306,6 +5310,9 @@ static int fastrpc_probe(struct platform_device *pdev)
 				break;
 			}
 		}
+		pr_info("adsprpc_diag: mem probe range addr=%llx size=%zx restrict=%d\n",
+			(unsigned long long)range.addr, (size_t)range.size,
+			of_property_read_bool(dev->of_node, "restrict-access"));
 		if (range.addr && !of_property_read_bool(dev->of_node,
 							 "restrict-access")) {
 			int srcVM[1] = {VMID_HLOS};
@@ -5330,15 +5337,19 @@ static int fastrpc_probe(struct platform_device *pdev)
 			int destVM[1] = {VMID_HLOS};
 			int destVMperm[1] = {PERM_READ | PERM_WRITE};
 
+			pr_info("adsprpc_diag: before hyp_assign\n");
 			err = hyp_assign_phys(range.addr, range.size,
 					srcVM, 1, destVM, destVMperm, 1);
+			pr_info("adsprpc_diag: after hyp_assign err=%d\n", err);
 			if (err)
 				goto bail;
 			me->range.addr = range.addr;
 			me->range.size = range.size;
 		}
+		pr_info("adsprpc_diag: before create_ramdump\n");
 		me->ramdump_handle = create_ramdump_device("adsp_rh",
 			&pdev->dev);
+		pr_info("adsprpc_diag: after create_ramdump\n");
 		return 0;
 	}
 	me->legacy_remote_heap = of_property_read_bool(dev->of_node,
@@ -5407,9 +5418,11 @@ static int fastrpc_probe(struct platform_device *pdev)
 				SENSORS_PDR_SLPI_SERVICE_LOCATION_CLIENT_NAME);
 	}
 spdbail:
+	pr_info("adsprpc_diag: before of_platform_populate\n");
 	err = of_platform_populate(pdev->dev.of_node,
 					  fastrpc_match_table,
 					  NULL, &pdev->dev);
+	pr_info("adsprpc_diag: after of_platform_populate err=%d\n", err);
 	if (err)
 		goto bail;
 bail:
@@ -5478,11 +5491,14 @@ static int __init fastrpc_device_init(void)
 		debugfs_remove_recursive(debugfs_root);
 		debugfs_root = NULL;
 	}
+	pr_info("adsprpc_diag: init after debugfs\n");
 	memset(me, 0, sizeof(*me));
 	fastrpc_init(me);
 	me->dev = NULL;
 	me->legacy_remote_heap = 0;
+	pr_info("adsprpc_diag: before platform_driver_register\n");
 	VERIFY(err, 0 == platform_driver_register(&fastrpc_driver));
+	pr_info("adsprpc_diag: after platform_driver_register err=%d\n", err);
 	if (err)
 		goto register_bail;
 	VERIFY(err, 0 == alloc_chrdev_region(&me->dev_no, 0, NUM_CHANNELS,

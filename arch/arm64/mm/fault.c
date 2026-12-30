@@ -604,6 +604,10 @@ retry:
 	return 0;
 
 no_context:
+	pr_alert("z01r-fault: no_context addr %016lx esr %08x user %d pf_disabled %d in_atomic %d preempt %x mm %px comm %s pid %d\n",
+		 addr, esr, user_mode(regs), pagefault_disabled(),
+		 in_atomic(), preempt_count(), current->mm, current->comm,
+		 current->pid);
 	__do_kernel_fault(addr, esr, regs);
 	return 0;
 }

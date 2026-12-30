@@ -994,4 +994,29 @@ config ICNSS_QMI
 	  and configurations. It also send WLAN on/off control message to FW
 	  over QMI channel.
 
+config Z01R_CONSOLE
+	bool "Z01R console to /metadata writer"
+	depends on ARCH_QCOM
+	default n
+	help
+	  Append the printk ring to /metadata/z01r-console.txt every
+	  Z01R_CONSOLE_PERIOD_MS, fsync it, and dump the whole ring again on
+	  panic and on reboot, so the console record survives a silent reset
+	  and the recovery boots that follow it.  The file is appended to
+	  across boots, so a boot that resets does not destroy the record of
+	  the boot before it.
+
+	  This is a bring-up diagnostic for the ASUS Z01R.  It writes to the
+	  filesystem from a kthread and, on panic, from the panic path where
+	  sleeping is not allowed; say N unless you are chasing a boot hang.
+
+config Z01R_CONSOLE_PERIOD_MS
+	int "Z01R console writer period (ms)"
+	depends on Z01R_CONSOLE
+	default 20
+	help
+	  How often new console output is appended to /metadata.  The
+	  periodic path is a delta, so the cost is the output printed since
+	  the last tick plus one fsync, not the size of the ring.
+
 source "drivers/soc/qcom/wcnss/Kconfig"

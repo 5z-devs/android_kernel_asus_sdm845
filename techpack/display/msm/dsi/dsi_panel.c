@@ -58,20 +58,37 @@ u32 bl_level[10]= {0};
 /*
  * The ASUS panel code drives the WLED through the "bkl-trigger" LED trigger,
  * which needs the legacy qpnp-wled LED class driver. This kernel uses the
- * qcom-spmi-wled backlight class driver instead, so also set the brightness
- * on that backlight device (looked up lazily, it may probe after the panel).
+ * qcom-spmi-wled backlight class driver instead (DT label "backlight"), which
+ * does not consume LED triggers, so the trigger event alone leaves the WLED
+ * module untouched: it stays on with the panel powered down (until its OVP
+ * protection latches it off) and it never follows the backlight levels.
+ *
+ * Drive that backlight device directly, looked up by name. Do not use
+ * backlight_device_get_by_type(BACKLIGHT_RAW): the first device of that type
+ * in this tree is the SDE's own panel%u-backlight, which is the device whose
+ * update_status callback is calling us. Setting its brightness here takes its
+ * ops_lock a second time from the same task and deadlocks the first atomic
+ * commit. bl->raw_bd is that same device, set in dsi_panel_wled_register(),
+ * so it must not be written through either.
  */
+static struct backlight_device *asus_wled_bd;
+
 static void asus_wled_set(struct dsi_backlight_config *bl, int level)
 {
+	struct backlight_device *bd = asus_wled_bd;
+
 	led_trigger_event(bl->wled, level);
 
-	if (!bl->raw_bd)
-		bl->raw_bd = backlight_device_get_by_type(BACKLIGHT_RAW);
-	if (bl->raw_bd) {
-		if (level > bl->raw_bd->props.max_brightness)
-			level = bl->raw_bd->props.max_brightness;
-		backlight_device_set_brightness(bl->raw_bd, level);
+	if (!bd) {
+		bd = backlight_device_get_by_name("backlight");
+		if (!bd)
+			return;
+		asus_wled_bd = bd;
 	}
+
+	if (level > bd->props.max_brightness)
+		level = bd->props.max_brightness;
+	backlight_device_set_brightness(bd, level);
 }
 
 enum {

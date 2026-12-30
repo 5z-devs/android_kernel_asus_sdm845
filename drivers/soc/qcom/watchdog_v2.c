@@ -31,6 +31,10 @@
 #include <linux/sched/clock.h>
 #include <linux/cpumask.h>
 #include <uapi/linux/sched/types.h>
+#include <linux/pstore_ram.h>
+#include <linux/stacktrace.h>
+#include <linux/sched/signal.h>
+#include <linux/rcupdate.h>
 #ifdef CONFIG_QCOM_INITIAL_LOGBUF
 #include <linux/kallsyms.h>
 #include <linux/math64.h>
@@ -388,6 +392,9 @@ static ssize_t wdog_pet_time_get(struct device *dev,
 
 static DEVICE_ATTR(pet_time, 0400, wdog_pet_time_get, NULL);
 
+static void z01r_raw(int zone, const char *fmt, ...);
+static void z01r_tick_write(const char *fmt, ...);
+
 static void pet_watchdog(struct msm_watchdog_data *wdog_dd)
 {
 	int slack, i, count, prev_count = 0;
@@ -407,6 +414,16 @@ static void pet_watchdog(struct msm_watchdog_data *wdog_dd)
 		wdog_dd->min_slack_ticks = slack;
 	__raw_writel(1, wdog_dd->base + WDT0_RST);
 	time_ns = sched_clock();
+	/*
+	 * Proof that the pet path ran, written straight into the live console
+	 * ramoops zone so it survives even when printk is what has wedged.  The
+	 * pet is the only thing that keeps the bark from firing, so whether
+	 * this line exists at ~12.1 s decides whether the watchdog can be the
+	 * reset at all.  The console zone rather than the oops record: the oops
+	 * zone is only rewritten by a kmsg_dump, so a raw write there is lost.
+	 */
+	z01r_tick_write("z01r-pet %llu count %d slack %d min %d\n",
+			time_ns, count, slack, wdog_dd->min_slack_ticks);
 	slack_ns = (wdog_dd->last_pet + bark_time_ns) - time_ns;
 	if (slack_ns < wdog_dd->min_slack_ns)
 		wdog_dd->min_slack_ns = slack_ns;
@@ -773,6 +790,15 @@ static irqreturn_t wdog_bark_handler(int irq, void *dev_id)
 	unsigned long nanosec_rem;
 	unsigned long long t = sched_clock();
 
+	/*
+	 * First thing in the handler, before any printk and before the panic
+	 * below: if the bark is what resets the SoC, this line is the only
+	 * evidence that survives, and it has to be written while the handler
+	 * still has the CPU.
+	 */
+	z01r_tick_write("z01r-bark now %llu last_pet %llu armed %d\n",
+			t, wdog_dd->last_pet, wdog_reset_armed);
+
 	nanosec_rem = do_div(t, 1000000000);
 	dev_info(wdog_dd->dev, "Watchdog bark! Now = %lu.%06lu\n",
 			(unsigned long) t, nanosec_rem / 1000);
@@ -898,6 +924,162 @@ static void log_buf_init(void)
 static void log_buf_init(void)  { return; }
 #endif
 
+#define Z01R_TICK_MS		250
+#define Z01R_STALL_MS		250
+#define Z01R_STALL_AFTER_S	5
+#define Z01R_TICK_UNTIL_S	40
+
+static DEFINE_PER_CPU(struct timer_list, z01r_tick_timer);
+static atomic_t z01r_dumped = ATOMIC_INIT(0);
+static unsigned int z01r_last_csize;
+static unsigned int z01r_last_cstart;
+static unsigned long z01r_last_change;
+
+static void z01r_raw(int zone, const char *fmt, ...)
+{
+	char buf[256];
+	va_list args;
+	int n;
+
+	va_start(args, fmt);
+	n = vscnprintf(buf, sizeof(buf), fmt, args);
+	va_end(args);
+	if (n > 0)
+		ramoops_write_raw(zone, buf, n);
+}
+
+/*
+ * The tick's own writes must never block.  If the console zone's lock is held
+ * at tick time that is the finding, not a hazard, so say so in the dmesg zone
+ * instead of waiting for the lock.
+ */
+static void z01r_tick_write(const char *fmt, ...)
+{
+	char buf[256];
+	va_list args;
+	int n;
+
+	va_start(args, fmt);
+	n = vscnprintf(buf, sizeof(buf), fmt, args);
+	va_end(args);
+	if (n <= 0)
+		return;
+
+	if (ramoops_write_raw(RAMOOPS_RAW_CONSOLE, buf, n) != -EBUSY)
+		return;
+
+	ramoops_write_raw(RAMOOPS_RAW_DMESG, "console-locked ", 15);
+	ramoops_write_raw(RAMOOPS_RAW_DMESG, buf, n);
+}
+
+/*
+ * When this device wedges, the console zone and the pmsg zone stop at the same
+ * instant and nothing else runs -- not the check timers, not the watchdog
+ * kthread, not kmsg_dump().  That is a total wedge, so the dump cannot be
+ * triggered by it; it has to be taken by a tick that is still running at the
+ * moment the console stops advancing.
+ *
+ * Everything here goes to a dmesg zone rather than the console zone, because
+ * the console zone's own buffer_lock is the prime suspect: if a CPU is stuck
+ * inside persistent_ram_write() on it, a dump there would spin on the same
+ * lock and wedge the machine harder.  The dmesg zones have a lock each.
+ *
+ * save_stack_trace_tsk() reads the target's stack without needing that CPU to
+ * take an IPI, and %pS resolves through kallsyms, which takes no lock.
+ */
+static void z01r_dump_stacks(const char *why)
+{
+	struct task_struct *g, *p;
+	struct stack_trace trace;
+	unsigned long entries[12];
+	unsigned int csize, cstart;
+	int i, cpu, n = 0;
+
+	ramoops_raw_state(&csize, &cstart);
+
+	z01r_raw(RAMOOPS_RAW_DMESG,
+		 "\n=== z01r %s on cpu %d: console size %u start %u, last good %u/%u %u ms ago ===\n",
+		 why, raw_smp_processor_id(), csize, cstart,
+		 z01r_last_csize, z01r_last_cstart,
+		 jiffies_to_msecs(jiffies - z01r_last_change));
+	z01r_raw(RAMOOPS_RAW_DMESG,
+		 "console_lock_held %d dmesg_lock_held %d logbuf_locked %d console_locked %d\n",
+		 ramoops_raw_lock_held(RAMOOPS_RAW_CONSOLE),
+		 ramoops_raw_lock_held(RAMOOPS_RAW_DMESG),
+		 printk_logbuf_locked(), printk_console_locked());
+
+	for_each_online_cpu(cpu)
+		z01r_raw(RAMOOPS_RAW_DMESG, "cpu %d alive %d ping_start %llu\n", cpu,
+			 cpumask_test_cpu(cpu, &wdog_data->alive_mask),
+			 wdog_data->ping_start[cpu]);
+
+	rcu_read_lock();
+	for_each_process_thread(g, p) {
+		if (n++ > 250)
+			break;
+
+		trace.nr_entries = 0;
+		trace.max_entries = ARRAY_SIZE(entries);
+		trace.entries = entries;
+		trace.skip = 0;
+		save_stack_trace_tsk(p, &trace);
+
+		z01r_raw(RAMOOPS_RAW_DMESG,
+			 "pid %d tid %d %s state %ld cpu %d on_cpu %d\n",
+			 p->pid, p->tgid, p->comm, (long)p->state,
+			 task_cpu(p), p->on_cpu);
+		for (i = 0; i < trace.nr_entries; i++)
+			z01r_raw(RAMOOPS_RAW_DMESG, "  %pS\n",
+				 (void *)entries[i]);
+	}
+	rcu_read_unlock();
+
+	z01r_raw(RAMOOPS_RAW_DMESG, "=== z01r %s end, %d tasks ===\n", why, n);
+}
+
+/*
+ * Per-CPU, so the tick does not depend on which CPU is the stuck one.  Each
+ * tick names the task running on its own CPU and watches the console zone's
+ * ring position, which is an atomic and needs no lock.  A ring that has not
+ * moved for a tick means the console has stalled, and the tick that noticed is
+ * running, so it can still write.
+ */
+static void z01r_tick_fn(struct timer_list *t)
+{
+	unsigned int csize, cstart;
+	time64_t now_s = ktime_get_boottime_seconds();
+	int cpu = raw_smp_processor_id();
+
+	/*
+	 * The tick is only useful around the wedge, and a line per CPU per tick
+	 * for the whole life of a boot would push the boot log out of the
+	 * console zone.  Stop once the window has passed or the dump is taken.
+	 */
+	if (now_s > Z01R_TICK_UNTIL_S || atomic_read(&z01r_dumped))
+		return;
+
+	ramoops_raw_state(&csize, &cstart);
+
+	z01r_tick_write("z01r-tick cpu %d pid %d %s state %ld preempt %08x irqs %d csize %u cstart %u\n",
+			cpu, current->pid, current->comm, (long)current->state,
+			preempt_count(), irqs_disabled(),
+			csize, cstart);
+
+	if (csize != z01r_last_csize) {
+		z01r_last_csize = csize;
+		z01r_last_cstart = cstart;
+		z01r_last_change = jiffies;
+	} else if (csize > 0 &&
+		   now_s > Z01R_STALL_AFTER_S &&
+		   time_after(jiffies,
+			      z01r_last_change + msecs_to_jiffies(Z01R_STALL_MS)) &&
+		   atomic_cmpxchg(&z01r_dumped, 0, 1) == 0) {
+		z01r_dump_stacks("stall");
+	}
+
+	mod_timer(t, jiffies + msecs_to_jiffies(Z01R_TICK_MS));
+}
+
 static void wdog_check_fn(struct timer_list *t)
 {
 	struct msm_watchdog_data *wdog_dd = wdog_data;
@@ -914,9 +1096,11 @@ static void wdog_check_fn(struct timer_list *t)
 
 	now = sched_clock();
 	limit = (unsigned long long)wdog_dd->bark_time * 1000000ULL;
-	if (now - wdog_dd->last_pet > limit)
+	if (now - wdog_dd->last_pet > limit) {
+		z01r_dump_stacks("bark");
 		panic("Watchdog: no pet for %llu ms, CPU %d still scheduling\n",
 		      (now - wdog_dd->last_pet) / 1000000ULL, cpu);
+	}
 
 	mod_timer(t, jiffies + msecs_to_jiffies(wdog_dd->pet_time / 2));
 }
@@ -999,11 +1183,17 @@ static void init_watchdog_data(struct msm_watchdog_data *wdog_dd)
 
 	for_each_online_cpu(cpu) {
 		struct timer_list *check = per_cpu_ptr(&wdog_check_timer, cpu);
+		struct timer_list *tick = per_cpu_ptr(&z01r_tick_timer, cpu);
 
 		timer_setup(check, wdog_check_fn, 0);
 		check->expires = jiffies + msecs_to_jiffies(wdog_dd->pet_time / 2);
 		add_timer_on(check, cpu);
+
+		timer_setup(tick, z01r_tick_fn, 0);
+		tick->expires = jiffies + msecs_to_jiffies(Z01R_TICK_MS);
+		add_timer_on(tick, cpu);
 	}
+	z01r_last_change = jiffies;
 	pr_info("watchdog: armed %d check timers, bark %u ms, pet %u ms\n",
 		num_online_cpus(), wdog_dd->bark_time, wdog_dd->pet_time);
 
@@ -1214,8 +1404,22 @@ static int wdog_reset_panic(struct notifier_block *nb, unsigned long event,
 	return NOTIFY_DONE;
 }
 
+/*
+ * IMEM survives a reset, so the restart reason the last reboot wrote is still
+ * there on the next boot.  Reading it here, at arch_initcall, is the only
+ * chance to see it before anything else touches IMEM, and the print lands in
+ * the console ramoops zone of the boot that follows the wedge.
+ */
+#define Z01R_IMEM_PHYS_BASE		0x146bf000UL
+#define Z01R_IMEM_SIZE			0x1000UL
+#define Z01R_IMEM_RESTART_REASON	0x65c
+#define Z01R_IMEM_DLOAD_TYPE		0x1c
+#define Z01R_IMEM_BOOT_STATS		0x6b0
+
 static int __init wdog_reset_init(void)
 {
+	void __iomem *imem;
+
 	wdog_reset_base = ioremap(WDOG_RESET_PHYS_BASE, WDOG_RESET_SIZE);
 	if (!wdog_reset_base) {
 		pr_err("watchdog: cannot map the APCS watchdog for reset\n");
@@ -1229,6 +1433,19 @@ static int __init wdog_reset_init(void)
 
 	pr_info("watchdog: reset path armed at %#x, panic_timeout forced to 0\n",
 		WDOG_RESET_PHYS_BASE);
+
+	imem = ioremap(Z01R_IMEM_PHYS_BASE, Z01R_IMEM_SIZE);
+	if (imem) {
+		pr_info("watchdog: imem restart_reason %#x dload_type %#x boot_stats %#x %#x %#x %#x\n",
+			readl_relaxed(imem + Z01R_IMEM_RESTART_REASON),
+			readl_relaxed(imem + Z01R_IMEM_DLOAD_TYPE),
+			readl_relaxed(imem + Z01R_IMEM_BOOT_STATS),
+			readl_relaxed(imem + Z01R_IMEM_BOOT_STATS + 4),
+			readl_relaxed(imem + Z01R_IMEM_BOOT_STATS + 8),
+			readl_relaxed(imem + Z01R_IMEM_BOOT_STATS + 12));
+		iounmap(imem);
+	}
+
 	return 0;
 }
 

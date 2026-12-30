@@ -245,6 +245,9 @@ static int batched_hyp_assign(struct sg_table *table, struct scm_desc *desc)
 		desc->args[0] = virt_to_phys(sg_table_copy);
 		desc->args[1] = entries_size;
 
+		pr_info("hyp_assign_diag: batch n=%u entries=%u phys=%llx\n",
+			batches_processed, entries_size,
+			(unsigned long long)desc->args[0]);
 		trace_hyp_assign_batch_start(sg_table_copy, batches_processed);
 		batch_assign_start_ts = ktime_get();
 		ret = scm_call2(SCM_SIP_FNID(SCM_SVC_MP,
@@ -294,6 +297,9 @@ static int __hyp_assign_table(struct sg_table *table,
 	    !dest_vmids || !dest_perms || !dest_nelems || !table->nents)
 		return -EINVAL;
 
+	pr_info("hyp_assign_diag: enter nents=%u src=%d dst=%d\n",
+		table->nents, source_nelems, dest_nelems);
+
 	/*
 	 * We can only pass cache-aligned sizes to hypervisor, so we need
 	 * to kmalloc and memcpy the source_vm_list here.
@@ -313,6 +319,7 @@ static int __hyp_assign_table(struct sg_table *table,
 		goto out_free_source;
 	}
 
+	pr_info("hyp_assign_diag: waiting secure_buffer_mutex try=%d\n", try_lock);
 	if (try_lock) {
 		if (!mutex_trylock(&secure_buffer_mutex)) {
 			ret = -EAGAIN;
@@ -321,6 +328,7 @@ static int __hyp_assign_table(struct sg_table *table,
 	} else {
 		mutex_lock(&secure_buffer_mutex);
 	}
+	pr_info("hyp_assign_diag: got secure_buffer_mutex\n");
 
 	desc.args[2] = virt_to_phys(source_vm_copy);
 	desc.args[3] = source_vm_copy_size;
@@ -339,6 +347,7 @@ static int __hyp_assign_table(struct sg_table *table,
 	trace_hyp_assign_info(source_vm_list, source_nelems, dest_vmids,
 			      dest_perms, dest_nelems);
 	ret = batched_hyp_assign(table, &desc);
+	pr_info("hyp_assign_diag: batched ret=%d\n", ret);
 
 	mutex_unlock(&secure_buffer_mutex);
 out_free_dest:
@@ -383,15 +392,29 @@ int hyp_assign_phys(phys_addr_t addr, u64 size, u32 *source_vm_list,
 	 * chunk instead of the whole range as a single section.  A range that
 	 * crosses the 4 GB boundary is also rejected, and chunking keeps every
 	 * section on one side of it.
+	 *
+	 * Split on BATCH_MAX_SIZE boundaries rather than at addr + n *
+	 * BATCH_MAX_SIZE so every section stays inside one BATCH_MAX_SIZE
+	 * aligned region: the rmtfs shared memory starts at a 4 KB offset
+	 * inside a 4 MB aligned CMA allocation, and the 2 + 2 + 1 MB split of
+	 * that range hung the boot.
 	 */
-	nents = max_t(unsigned int, DIV_ROUND_UP(size, BATCH_MAX_SIZE), 1);
+	if (size == 0) {
+		nents = 1;
+	} else {
+		u64 first = min_t(u64, size,
+				  BATCH_MAX_SIZE - (addr & (BATCH_MAX_SIZE - 1)));
+
+		nents = 1 + DIV_ROUND_UP(size - first, BATCH_MAX_SIZE);
+	}
 
 	ret = sg_alloc_table(&table, nents, GFP_KERNEL);
 	if (ret)
 		return ret;
 
 	for_each_sg(table.sgl, sg, nents, i) {
-		u64 chunk = min_t(u64, remaining, BATCH_MAX_SIZE);
+		u64 chunk = min_t(u64, remaining,
+				  BATCH_MAX_SIZE - (curr_addr & (BATCH_MAX_SIZE - 1)));
 
 		sg_set_page(sg, phys_to_page(curr_addr), chunk, 0);
 		curr_addr += chunk;

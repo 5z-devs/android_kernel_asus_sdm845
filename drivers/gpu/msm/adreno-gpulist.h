@@ -781,7 +781,7 @@ static const struct a6xx_protected_regs a630_protected_regs[] = {
 static const struct adreno_a6xx_core adreno_gpu_core_a630v2 = {
 	.base = {
 		DEFINE_ADRENO_REV(ADRENO_REV_A630, 6, 3, 0, ANY_ID),
-		.features = ADRENO_64BIT | ADRENO_RPMH | ADRENO_IFPC |
+		.features = ADRENO_64BIT | ADRENO_RPMH |
 			ADRENO_GPMU | ADRENO_CONTENT_PROTECTION |
 			ADRENO_IOCOHERENT | ADRENO_PREEMPTION,
 		.gpudev = &adreno_a6xx_gpudev,

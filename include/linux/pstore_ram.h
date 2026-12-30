@@ -73,6 +73,25 @@ int persistent_ram_write(struct persistent_ram_zone *prz, const void *s,
 			 unsigned int count);
 int persistent_ram_write_user(struct persistent_ram_zone *prz,
 			      const void __user *s, unsigned int count);
+int persistent_ram_write_trylock(struct persistent_ram_zone *prz,
+				 const void *s, unsigned int count);
+void persistent_ram_ring_state(struct persistent_ram_zone *prz,
+			       unsigned int *size, unsigned int *start);
+
+/*
+ * Write straight into a ramoops zone without going through printk, for callers
+ * that run when printk itself is what has wedged.  Never spins: returns 0 on
+ * success, -EBUSY if the zone's lock is held, -ENODEV if there is no zone.
+ */
+#define RAMOOPS_RAW_CONSOLE	0
+#define RAMOOPS_RAW_DMESG	1
+int ramoops_write_raw(int zone, const char *buf, size_t len);
+
+/* Console zone ring position, readable without any lock. */
+void ramoops_raw_state(unsigned int *size, unsigned int *start);
+
+/* Whether a zone's buffer_lock is currently held, readable without taking it. */
+int ramoops_raw_lock_held(int zone);
 
 void persistent_ram_save_old(struct persistent_ram_zone *prz);
 size_t persistent_ram_old_size(struct persistent_ram_zone *prz);

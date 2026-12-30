@@ -16,6 +16,7 @@
 #include <soc/qcom/cmd-db.h>
 
 #include "adreno.h"
+#include "a6xx_reg.h"
 #include "kgsl_device.h"
 #include "kgsl_gmu.h"
 
@@ -936,6 +937,8 @@ static irqreturn_t gmu_irq_handler(int irq, void *data)
 
 		dev_err_ratelimited(&gmu->pdev->dev,
 				"GMU watchdog expired interrupt received\n");
+		adreno_set_gpu_fault(adreno_dev, ADRENO_GMU_FAULT);
+		adreno_dispatcher_schedule(device);
 	}
 	if (status & GMU_INT_HOST_AHB_BUS_ERR)
 		dev_err_ratelimited(&gmu->pdev->dev,
@@ -945,6 +948,7 @@ static irqreturn_t gmu_irq_handler(int irq, void *data)
 
 		adreno_read_gmureg(ADRENO_DEVICE(device),
 			ADRENO_REG_GMU_AHB_FENCE_STATUS, &fence_status);
+		gmu_core_regwrite(device, A6XX_GMU_AHB_FENCE_STATUS_CLR, 0x7);
 		dev_err_ratelimited(&gmu->pdev->dev,
 			"FENCE error interrupt received %x\n", fence_status);
 	}
@@ -1598,6 +1602,7 @@ static int gmu_start(struct kgsl_device *device)
 	struct gmu_dev_ops *gmu_dev_ops = GMU_DEVICE_OPS(device);
 	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
 	struct gmu_device *gmu = KGSL_GMU_DEVICE(device);
+	unsigned int boot_state = GMU_WARM_BOOT;
 
 	switch (device->state) {
 	case KGSL_STATE_INIT:
@@ -1641,12 +1646,20 @@ static int gmu_start(struct kgsl_device *device)
 		gmu_enable_clks(device);
 		gmu_dev_ops->irq_enable(device);
 
+		/*
+		 * If unrecovered is set that means last wakeup from SLUMBER
+		 * state failed. Use GMU and HFI boot state as COLD as this is
+		 * a boot after RESET.
+		 */
+		if (gmu->unrecovered)
+			boot_state = GMU_COLD_BOOT;
+
 		ret = gmu_dev_ops->rpmh_gpu_pwrctrl(device, GMU_FW_START,
-				GMU_COLD_BOOT, 0);
+				boot_state, 0);
 		if (ret)
 			goto error_gmu;
 
-		ret = hfi_start(device, gmu, GMU_COLD_BOOT);
+		ret = hfi_start(device, gmu, boot_state);
 		if (ret)
 			goto error_gmu;
 
@@ -1680,6 +1693,8 @@ static int gmu_start(struct kgsl_device *device)
 		break;
 	}
 
+	/* Clear unrecovered as GMU start is successful */
+	gmu->unrecovered = false;
 	return ret;
 
 error_gmu:
@@ -1702,6 +1717,7 @@ static void gmu_stop(struct kgsl_device *device)
 	/* Force suspend if gmu is already in fault */
 	if (test_bit(GMU_FAULT, &device->gmu_core.flags)) {
 		gmu_core_suspend(device);
+		gmu->unrecovered = true;
 		return;
 	}
 
@@ -1737,6 +1753,7 @@ error:
 	 * to set things up for a fresh start.
 	 */
 	gmu_core_suspend(device);
+	gmu->unrecovered = true;
 }
 
 static void gmu_remove(struct kgsl_device *device)
