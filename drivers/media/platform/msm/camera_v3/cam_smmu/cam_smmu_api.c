@@ -1747,16 +1747,26 @@ static int cam_smmu_map_buffer_validate(struct dma_buf *buf,
 			*len_ptr = size;
 		}
 	} else if (region_id == CAM_SMMU_REGION_IO) {
+		struct scatterlist *sg;
+		int i;
+
 		rc = msm_dma_map_sg_lazy(iommu_cb_set.cb_info[idx].dev,
 		table->sgl, table->nents, dma_dir, buf);
 
-		if (rc != table->nents) {
+		/*
+		 * iommu_dma_map_sg() returns the number of output segments
+		 * after merging the input ones, which is <= table->nents,
+		 * unlike the old arm_iommu_map_sg() that returned nents.
+		 */
+		if (rc <= 0) {
 			CAM_ERR(CAM_SMMU, "Error: msm_dma_map_sg_lazy failed");
 			rc = -ENOMEM;
 			goto err_unmap_sg;
 		} else {
 			*paddr_ptr = sg_dma_address(table->sgl);
-			*len_ptr = (size_t)sg_dma_len(table->sgl);
+			*len_ptr = 0;
+			for_each_sg(table->sgl, sg, table->nents, i)
+				*len_ptr += sg_dma_len(sg);
 		}
 	} else {
 		CAM_ERR(CAM_SMMU, "Error: Wrong region id passed");
