@@ -19,6 +19,11 @@
         goodix,gpio_reset = <&tlmm 21 0x00>;
 		goodix,gpio_irq = <&tlmm 121 0x00>;
 
+		clocks = <&clock_gcc GCC_QUPV3_WRAP1_S7_CLK>,
+			<&clock_gcc GCC_QUPV3_WRAP_1_M_AHB_CLK>,
+			<&clock_gcc GCC_QUPV3_WRAP_1_S_AHB_CLK>;
+		clock-names = "se-clk", "m-ahb", "s-ahb";
+
 		pinctrl-names = "goodix_ldo_disable","goodix_ldo_enable";
 		pinctrl-0 = <&fp_ldo_disable>;
 		pinctrl-1 = <&fp_ldo_enable &goodix_irq_active>;

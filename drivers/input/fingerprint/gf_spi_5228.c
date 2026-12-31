@@ -824,6 +824,24 @@ static int gf_probe(struct platform_device *pdev)
 		goto error_input;
 	}
 
+	{
+		const char *clk_names[] = { "se-clk", "m-ahb", "s-ahb" };
+		struct clk *clk;
+		int j;
+
+		for (j = 0; j < ARRAY_SIZE(clk_names); j++) {
+			clk = devm_clk_get(dev, clk_names[j]);
+			if (IS_ERR(clk)) {
+				pr_err("qup15 clk %s: %ld\n", clk_names[j],
+						PTR_ERR(clk));
+				continue;
+			}
+			status = clk_prepare_enable(clk);
+			pr_info("qup15 clk %s: enabled rc=%d\n", clk_names[j],
+					status);
+		}
+	}
+
 #ifdef AP_CONTROL_CLK
 	pr_info("Get the clk resource.\n");
 	/* Enable spi clock */
