@@ -1883,23 +1883,14 @@
 		qcom,proc-img-to-load = "cdsp";
 	};
 
-	/*
-	 * Both fastrpc nodes are disabled: fastrpc_mem_probe() assigns the ADSP
-	 * region to the ADSP VMID and the hypervisor refuses it with
-	 * -EADDRNOTAVAIL, which leaves sscrpcd in a 25 ms retry loop and is the
-	 * last thing running before the SoC stops at ~13.8 s.  Disabling the
-	 * nodes keeps both probes from running at all.
-	 */
 	qcom,msm-adsprpc-mem {
 		compatible = "qcom,msm-adsprpc-mem-region";
 		memory-region = <&adsp_mem>;
-		status = "disabled";
 	};
 
 	qcom,msm_fastrpc {
 		compatible = "qcom,msm-fastrpc-compute";
 		qcom,rpc-latency-us = <611>;
-		status = "disabled";
 
 		qcom,msm_fastrpc_compute_cb1 {
 			compatible = "qcom,msm-fastrpc-compute-cb";

@@ -4453,12 +4453,12 @@ static int fastrpc_internal_control(struct fastrpc_file *fl,
 		cp->kalloc.kalloc_support = 1;
 		break;
 	case FASTRPC_CONTROL_WAKELOCK:
-		if (fl->dev_minor != MINOR_NUM_SECURE_DEV) {
-			pr_err("adsprpc: %s: %s: PM voting not allowed for non-secure device node %d\n",
-				current->comm, __func__, fl->dev_minor);
-			err = -EPERM;
-			goto bail;
-		}
+		/*
+		 * The 4.9 vendor libadsprpc issues this on the non-secure
+		 * /dev/adsprpc-smd node; rejecting it makes apps_dev_init
+		 * fail with -EPERM and every fastrpc daemon exits before it
+		 * opens its PD.
+		 */
 		fl->wake_enable = cp->wp.enable;
 		break;
 	case FASTRPC_CONTROL_PM:
@@ -5291,6 +5291,8 @@ static int fastrpc_probe(struct platform_device *pdev)
 	if (of_device_is_compatible(dev->of_node,
 					"qcom,msm-adsprpc-mem-region")) {
 		me->dev = dev;
+		if (!me->max_size_limit)
+			me->max_size_limit = 0x78000000;
 		range.addr = 0;
 		ion_node = of_find_compatible_node(NULL, NULL, "qcom,msm-ion");
 		if (ion_node) {
