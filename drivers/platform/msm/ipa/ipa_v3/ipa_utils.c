@@ -7839,6 +7839,64 @@ int ipa3_stop_gsi_channel(u32 clnt_hdl)
 	return res;
 }
 
+/*
+ * IPA v3.5 (sdm845) has no GSI channel stop/start for the apps pipes; the
+ * 4.9 driver suspends them through the endpoint control register and moves
+ * their GSI channels to polling before the clocks are gated, so the modem
+ * cannot raise GSI interrupts for an endpoint that is being left unclocked.
+ */
+static void ipa3_gsi_poll_after_suspend(struct ipa3_ep_context *ep)
+{
+	bool empty;
+
+	IPADBG("switch ch %ld to poll\n", ep->gsi_chan_hdl);
+	gsi_config_channel_mode(ep->gsi_chan_hdl, GSI_CHAN_MODE_POLL);
+	gsi_is_channel_empty(ep->gsi_chan_hdl, &empty);
+	if (!empty) {
+		IPADBG("ch %ld not empty\n", ep->gsi_chan_hdl);
+		/* queue a work to start polling if don't have one */
+		atomic_set(&ipa3_ctx->transport_pm.eot_activity, 1);
+		if (!atomic_read(&ep->sys->curr_polling_state))
+			__ipa_gsi_irq_rx_scedule_poll(ep->sys);
+	}
+}
+
+static int ipa3_suspend_resume_apps_pipe_v3_5(enum ipa_client_type client,
+		bool suspend)
+{
+	struct ipa_ep_cfg_ctrl cfg;
+	struct ipa3_ep_context *ep;
+	int ipa_ep_idx;
+	int res;
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.ipa_ep_suspend = suspend;
+
+	ipa_ep_idx = ipa3_get_ep_mapping(client);
+	if (ipa_ep_idx < 0)
+		return 0;
+
+	ep = &ipa3_ctx->ep[ipa_ep_idx];
+	if (!ep->valid)
+		return 0;
+
+	IPADBG("%s pipe %d\n", suspend ? "suspend" : "unsuspend", ipa_ep_idx);
+	res = ipa3_cfg_ep_ctrl(ipa_ep_idx, &cfg);
+	if (res) {
+		IPAERR("failed to %s pipe %d\n",
+				suspend ? "suspend" : "unsuspend", ipa_ep_idx);
+		return res;
+	}
+
+	if (suspend)
+		ipa3_gsi_poll_after_suspend(ep);
+	else if (!atomic_read(&ep->sys->curr_polling_state))
+		gsi_config_channel_mode(ep->gsi_chan_hdl,
+				GSI_CHAN_MODE_CALLBACK);
+
+	return 0;
+}
+
 static int _ipa_suspend_resume_pipe(enum ipa_client_type client, bool suspend)
 {
 	int ipa_ep_idx, coal_ep_idx;
@@ -7938,6 +7996,16 @@ void ipa3_force_close_coal(void)
 int ipa3_suspend_apps_pipes(bool suspend)
 {
 	int res;
+
+	if (ipa3_ctx->ipa_hw_type < IPA_HW_v4_0) {
+		res = ipa3_suspend_resume_apps_pipe_v3_5(
+				IPA_CLIENT_APPS_LAN_CONS, suspend);
+		if (res)
+			return res;
+		res = ipa3_suspend_resume_apps_pipe_v3_5(
+				IPA_CLIENT_APPS_WAN_CONS, suspend);
+		return res;
+	}
 
 	/* As per HPG first need start/stop coalescing channel
 	 * then default one. Coalescing client number was greater then

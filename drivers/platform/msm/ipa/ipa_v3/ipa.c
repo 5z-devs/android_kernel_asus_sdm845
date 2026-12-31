@@ -5007,12 +5007,17 @@ void ipa3_disable_clks(void)
 	/*
 	 * If there is still pending gsi irq, this indicate
 	 * issue on GSI FW side. We need to capture before
-	 * turn off the ipa clock.
+	 * turn off the ipa clock. IPA v3.5 keeps GSI alive
+	 * while the IPA clocks are gated (the 4.9 driver
+	 * handled those interrupts unclocked), so only the
+	 * v4.x GSI firmware contract applies here.
 	 */
-	type = gsi_pending_irq_type();
-	if (type) {
-		IPAERR("unexpected gsi irq type: %d\n", type);
-		ipa_assert();
+	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v4_0) {
+		type = gsi_pending_irq_type();
+		if (type) {
+			IPAERR("unexpected gsi irq type: %d\n", type);
+			ipa_assert();
+		}
 	}
 
 	ipa3_ctx->ctrl->ipa3_disable_clks();
@@ -6117,7 +6122,14 @@ static int ipa3_post_init(const struct ipa3_plat_drv_res *resource_p,
 	gsi_props.notify_cb = ipa_gsi_notify_cb;
 	gsi_props.req_clk_cb = NULL;
 	gsi_props.rel_clk_cb = NULL;
-	gsi_props.clk_status_cb = ipa3_active_clks_status;
+	/*
+	 * IPA v3.5 (sdm845) GSI raises interrupts while the IPA clocks are
+	 * gated and its registers stay accessible, as the 4.9 driver
+	 * relied on. Only v4.x needs the clock-gated irq accounting that
+	 * asserts on an unclocked interrupt storm.
+	 */
+	gsi_props.clk_status_cb = ipa3_ctx->ipa_hw_type < IPA_HW_v4_0 ?
+		NULL : ipa3_active_clks_status;
 	gsi_props.enable_clk_bug_on = ipa3_handle_gsi_differ_irq;
 
 	if (ipa3_ctx->ipa_config_is_mhi) {

@@ -822,7 +822,7 @@ static void gsi_handle_irq(void)
 	uint32_t type;
 	int ee = gsi_ctx->per.ee;
 
-	if (!gsi_ctx->per.clk_status_cb())
+	if (gsi_ctx->per.clk_status_cb && !gsi_ctx->per.clk_status_cb())
 		return;
 
 	type = gsi_readl(gsi_ctx->base +
@@ -865,7 +865,8 @@ static irqreturn_t gsi_isr(int irq, void *ctxt)
 			gsi_handle_irq();
 			gsi_ctx->per.rel_clk_cb(gsi_ctx->per.user_data);
 		}
-	} else if (!gsi_ctx->per.clk_status_cb()) {
+	} else if (gsi_ctx->per.clk_status_cb &&
+			!gsi_ctx->per.clk_status_cb()) {
 	/* we only want to capture the gsi isr storm here */
 		if (atomic_read(&gsi_ctx->num_unclock_irq) ==
 			GSI_IRQ_STORM_THR)
