@@ -1206,6 +1206,9 @@ static int fastrpc_buf_alloc(struct fastrpc_file *fl, size_t size,
 		goto bail;
 	}
 
+	pr_info("frdiag: buf_alloc comm=%s cid=%d size=%#zx remote=%d sctx=%p\n",
+		current->comm, cid, size, remote, fl->sctx);
+
 	VERIFY(err, size > 0 && size < me->max_size_limit);
 	if (err) {
 		err = -EFAULT;
@@ -1249,6 +1252,9 @@ static int fastrpc_buf_alloc(struct fastrpc_file *fl, size_t size,
 		err = -EBADR;
 		goto bail;
 	}
+	pr_info("frdiag: buf_alloc dev=%px dma_ops=%px\n",
+		fl->sctx->smmu.dev,
+		fl->sctx->smmu.dev ? fl->sctx->smmu.dev->dma_ops : NULL);
 	buf->virt = dma_alloc_attrs(fl->sctx->smmu.dev, buf->size,
 						(dma_addr_t *)&buf->phys,
 						GFP_KERNEL, buf->dma_attr);
@@ -1266,6 +1272,9 @@ static int fastrpc_buf_alloc(struct fastrpc_file *fl, size_t size,
 			current->comm, __func__, size, buf->virt);
 		goto bail;
 	}
+	pr_info("frdiag: buf_alloc dma=%p phys=%llx size=%#zx dev=%s\n",
+		buf->virt, (unsigned long long)buf->phys, buf->size,
+		fl->sctx->smmu.dev_name ? fl->sctx->smmu.dev_name : "(null)");
 	if (fl->sctx->smmu.cb)
 		buf->phys += ((uint64_t)fl->sctx->smmu.cb << 32);
 	trace_fastrpc_dma_alloc(cid, buf->phys, size,
@@ -2301,7 +2310,12 @@ static int fastrpc_invoke_send(struct smq_invoke_ctx *ctx,
 		mutex_unlock(&channel_ctx->rpmsg_mutex);
 		goto bail;
 	}
+	pr_info("frdiag: rpmsg_send comm=%s cid=%d handle=%#x sc=%#x ctx=%#llx phys=%#llx sz=%#x\n",
+		current->comm, cid, handle, ctx->sc,
+		(unsigned long long)ctx->ctxid,
+		ctx->buf ? (unsigned long long)ctx->buf->phys : 0ULL, ctx->used);
 	err = rpmsg_send(channel_ctx->rpdev->ept, (void *)msg, sizeof(*msg));
+	pr_info("frdiag: rpmsg_send ret=%d\n", err);
 	trace_fastrpc_rpmsg_send(cid, (uint64_t)ctx, msg->invoke.header.ctx,
 		handle, ctx->sc, msg->invoke.page.addr, msg->invoke.page.size);
 	LOG_FASTRPC_GLINK_MSG(channel_ctx->ipc_log_ctx,
@@ -2477,6 +2491,8 @@ static int fastrpc_internal_invoke(struct fastrpc_file *fl, uint32_t mode,
 	int64_t *perf_counter = NULL;
 
 	cid = fl->cid;
+	pr_info("frdiag: invoke comm=%s cid=%d handle=%#x sc=%#x kernel=%u\n",
+		current->comm, cid, inv->inv.handle, inv->inv.sc, kernel);
 	VERIFY(err, cid >= ADSP_DOMAIN_ID && cid < NUM_CHANNELS);
 	if (err) {
 		err = -ECHRNG;
@@ -2545,7 +2561,11 @@ static int fastrpc_internal_invoke(struct fastrpc_file *fl, uint32_t mode,
 	if (err)
 		goto bail;
  wait:
+	pr_info("frdiag: invoke wait comm=%s handle=%#x\n", current->comm,
+		invoke->handle);
 	fastrpc_wait_for_completion(ctx, &interrupted, kernel);
+	pr_info("frdiag: invoke wait done comm=%s handle=%#x interrupted=%d\n",
+		current->comm, invoke->handle, interrupted);
 	VERIFY(err, 0 == (err = interrupted));
 	if (err)
 		goto bail;
@@ -3690,6 +3710,12 @@ static int fastrpc_session_alloc_locked(struct fastrpc_channel_ctx *chan,
 		chan->session[0].smmu.dev = me->dev;
 	}
 
+	pr_info("frdiag: sess_alloc comm=%s subsys=%s sesscount=%llu idx=%llu dev=%s\n",
+		current->comm, chan->subsys, chan->sesscount,
+		(unsigned long long)idx,
+		chan->session[idx].smmu.dev_name ?
+		chan->session[idx].smmu.dev_name : "(null)");
+
 	*session = &chan->session[idx];
  bail:
 	return err;
@@ -4392,6 +4418,10 @@ static int fastrpc_get_info(struct fastrpc_file *fl, uint32_t *info)
 		}
 		fl->cid = cid;
 		fl->ssrcount = fl->apps->channel[cid].ssrcount;
+		pr_info("frdiag: cid=%u comm=%s sesscount=%llu dev=%s\n", cid,
+			current->comm, fl->apps->channel[cid].sesscount,
+			fl->apps->channel[cid].session[0].smmu.dev_name ?
+			fl->apps->channel[cid].session[0].smmu.dev_name : "(null)");
 		mutex_lock(&fl->apps->channel[cid].smd_mutex);
 		err = fastrpc_session_alloc_locked(&fl->apps->channel[cid],
 				0, &fl->sctx);
@@ -4640,6 +4670,9 @@ static long fastrpc_device_ioctl(struct file *file, unsigned int ioctl_num,
 	struct fastrpc_file *fl = (struct fastrpc_file *)file->private_data;
 	int size = 0, err = 0;
 	uint32_t info;
+
+	pr_info("frdiag: ioctl %#x comm=%s cid=%d\n", ioctl_num, current->comm,
+		fl ? fl->cid : -99);
 
 	p.inv.fds = NULL;
 	p.inv.attrs = NULL;
@@ -5294,8 +5327,14 @@ static int fastrpc_probe(struct platform_device *pdev)
 		me->dev = dev;
 		if (!me->max_size_limit)
 			me->max_size_limit = 0x78000000;
+		pr_info("frdiag: mem dev %s dma_ops=%p mask=%llx coherent=%llx\n",
+			dev_name(dev), dev->dma_ops,
+			dev->dma_mask ? (u64)*dev->dma_mask : 0ULL,
+			(u64)dev->coherent_dma_mask);
 		if (!dev->dma_ops) {
 			arch_setup_dma_ops(dev, 0, 0, NULL, false);
+			pr_info("frdiag: set up dma ops for %s -> %p\n",
+				dev_name(dev), dev->dma_ops);
 		}
 		range.addr = 0;
 		ion_node = of_find_compatible_node(NULL, NULL, "qcom,msm-ion");
@@ -5336,6 +5375,7 @@ static int fastrpc_probe(struct platform_device *pdev)
 
 			err = hyp_assign_phys(range.addr, range.size,
 					srcVM, 1, destVM, destVMperm, 2);
+			pr_info("frdiag: mem hyp_assign err=%d\n", err);
 			if (!err) {
 				me->range.addr = range.addr;
 				me->range.size = range.size;

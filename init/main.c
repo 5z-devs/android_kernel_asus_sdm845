@@ -51,6 +51,7 @@
 #include <linux/interrupt.h>
 #include <linux/taskstats_kern.h>
 #include <linux/delayacct.h>
+#include <linux/kernfs.h>
 #include <linux/unistd.h>
 #include <linux/utsname.h>
 #include <linux/rmap.h>
@@ -1419,6 +1420,8 @@ static bool z01r_hb_dump(void)
 	dump_stack();
 
 	show_state_filter(TASK_UNINTERRUPTIBLE);
+
+	kernfs_dump_owner();
 
 	bust_spinlocks(0);
 

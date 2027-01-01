@@ -19,6 +19,20 @@
 
 DEFINE_MUTEX(kernfs_mutex);
 static DEFINE_SPINLOCK(kernfs_rename_lock);	/* kn->parent and ->name */
+
+void kernfs_dump_owner(void)
+{
+	struct task_struct *t = __mutex_owner(&kernfs_mutex);
+
+	if (!t) {
+		pr_emerg("kernfs-mutex: not held\n");
+		return;
+	}
+	pr_emerg("kernfs-mutex: owner %s pid %d state %lx\n",
+		 t->comm, t->pid, READ_ONCE(t->state));
+	sched_show_task(t);
+}
+EXPORT_SYMBOL_GPL(kernfs_dump_owner);
 /*
  * Don't use rename_lock to piggy back on pr_cont_buf. We don't want to
  * call pr_cont() while holding rename_lock. Because sometimes pr_cont()
