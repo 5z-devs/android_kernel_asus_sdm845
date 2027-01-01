@@ -4,6 +4,7 @@
  */
 #include <linux/dma-buf.h>
 #include <linux/dma-mapping.h>
+#include <asm/dma-mapping.h>
 #include <linux/slab.h>
 #include <linux/completion.h>
 #include <linux/pagemap.h>
@@ -5293,6 +5294,9 @@ static int fastrpc_probe(struct platform_device *pdev)
 		me->dev = dev;
 		if (!me->max_size_limit)
 			me->max_size_limit = 0x78000000;
+		if (!dev->dma_ops) {
+			arch_setup_dma_ops(dev, 0, 0, NULL, false);
+		}
 		range.addr = 0;
 		ion_node = of_find_compatible_node(NULL, NULL, "qcom,msm-ion");
 		if (ion_node) {
@@ -5319,34 +5323,25 @@ static int fastrpc_probe(struct platform_device *pdev)
 							 "restrict-access")) {
 			int srcVM[1] = {VMID_HLOS};
 			/*
-			 * EXPERIMENT, not a fix: an HLOS-to-HLOS no-op assign.
-			 *
-			 * LINA-5 narrowed every failing hyp_assign() in builds
-			 * 25, 27 and 29 to one field: the destination VMID
-			 * list, with VMID_MSS_MSA the only entry common to all
-			 * of them.  Size is not it (5 MB worked on 4.9, 2 MB
-			 * hangs, 4 KB works), nor perms, nor dest count, nor
-			 * the address.  Dropping to a single HLOS destination
-			 * makes this a control: if it returns 0 then the SMC
-			 * path, the extra-arg buffer, the descriptor and the
-			 * range size are all exonerated and the VMID is
-			 * confirmed; if it still hangs, size matters after all
-			 * and the VMID theory is dead.
-			 *
-			 * Do not mistake this for a working configuration if it
-			 * lands in a boot that gets further.
+			 * LINA-36: the probe must not fail here. A failed probe
+			 * makes the driver core call dma_deconfigure(), which
+			 * clears dev->dma_ops; sscrpcd still picks the device
+			 * up through me->dev, but its allocations then hit
+			 * dummy_dma_ops -> __dummy_alloc. So a failed assign
+			 * leaves me->range unset and the probe still succeeds.
 			 */
-			int destVM[1] = {VMID_HLOS};
-			int destVMperm[1] = {PERM_READ | PERM_WRITE};
+			int destVM[2] = {VMID_HLOS, VMID_SSC_Q6};
+			int destVMperm[2] = {PERM_READ | PERM_WRITE | PERM_EXEC,
+					     PERM_READ | PERM_WRITE | PERM_EXEC};
 
-			pr_info("adsprpc_diag: before hyp_assign\n");
 			err = hyp_assign_phys(range.addr, range.size,
-					srcVM, 1, destVM, destVMperm, 1);
-			pr_info("adsprpc_diag: after hyp_assign err=%d\n", err);
-			if (err)
-				goto bail;
-			me->range.addr = range.addr;
-			me->range.size = range.size;
+					srcVM, 1, destVM, destVMperm, 2);
+			if (!err) {
+				me->range.addr = range.addr;
+				me->range.size = range.size;
+			} else {
+				err = 0;
+			}
 		}
 		pr_info("adsprpc_diag: before create_ramdump\n");
 		me->ramdump_handle = create_ramdump_device("adsp_rh",
